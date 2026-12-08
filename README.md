@@ -128,7 +128,7 @@ USB Serial at **`115200` baud (`8N1`)**, processing up to `32` queued bytes per 
 | Qt → Arduino | `S` / `X` | Stop motion in `MANUAL` / Stop motors, detach servo, enter `IDLE`, clear EEPROM |
 | Arduino → Qt | `ROBOT_DUAL_V3` / `PIN_READY` / `IDLE` | Handshake response (accepted by Qt only during `HandshakeWait`) / EEPROM token saved / Entered `IDLE` (emitted before `EEPROM.put`) |
 
-Because this single-byte protocol has no transaction IDs or EEPROM readback, `RobotControlWindow` persists fail-safe state via `QSettings` before sending `'B'` (checking current `AppDataLocation`, legacy `RobotTichHopQt` `AppDataLocation`, and intermediate `GenericDataLocation` paths and failing closed on unreadable, invalid, or conflicting files), advances Step 2 only on `PIN_READY` during an active `SavePending` request, and requires explicit operator confirmation before unlocking Manual control after an unresolved Auto state.
+Because this single-byte protocol has no transaction IDs or EEPROM readback, `RobotControlWindow` persists fail-safe state via `QSettings` before sending `'B'` (checking current `AppDataLocation`, legacy `RobotTichHopQt` `AppDataLocation`, and intermediate `GenericDataLocation` paths, preserving any unverified warning conservatively, and failing closed on unreadable, invalid, or internally contradictory files), advances Step 2 only on `PIN_READY` during an active `SavePending` request, and requires explicit operator confirmation before unlocking Manual control after an unresolved Auto state.
 
 ---
 
@@ -186,7 +186,7 @@ arduino-cli compile --fqbn arduino:avr:uno firmware/ObstacleAvoidanceRobot
 
 ## Validation & Operating Limitations
 
-- **Physical Demonstration & Automated Regression:** The physical 4WD robot running the equivalent firmware logic was successfully demonstrated and operated reliably in both manual and autonomous modes. Recent software updates (full English internationalization, `QSettings` fail-closed handling and legacy path compatibility, handshake timeout, `IDLE` lockout, and stale `PIN_READY` rejection) were validated via `--offline` UI testing, bit-for-bit Arduino Uno `.hex` binary comparison (`6,146 B` flash / `311 B` SRAM), and the automated Qt Test suite in `tests/test_regression.cpp` (**16 functional test methods**; **18 QtTest `PASS` entries** including `initTestCase` and `cleanupTestCase`) rather than re-tested on physical hardware.
+- **Physical Demonstration & Automated Regression:** The physical 4WD robot running the equivalent firmware logic was successfully demonstrated and operated reliably in both manual and autonomous modes. Recent software updates (full English internationalization, `QSettings` fail-closed handling and legacy path compatibility, handshake timeout, `IDLE` lockout, and stale `PIN_READY` rejection) were validated via `--offline` UI testing, bit-for-bit Arduino Uno `.hex` binary comparison (`6,146 B` flash / `311 B` SRAM), and the automated Qt Test suite in `tests/test_regression.cpp` (**17 functional test methods**; **19 QtTest `PASS` entries** including `initTestCase` and `cleanupTestCase`) rather than re-tested on physical hardware.
 - **Operating Limitations:** No rear ultrasonic sensor (`800 ms` reverse assumes rear clearance); `sonar.ping_cm() == 0` maps to `200 cm` clear; reverse/pivot maneuvers are open-loop without wheel encoders or IMU; pressing two arrow keys simultaneously sends `'S'`; once USB is unplugged for autonomous runs, halt the robot via the battery power switch.
 
 ---
