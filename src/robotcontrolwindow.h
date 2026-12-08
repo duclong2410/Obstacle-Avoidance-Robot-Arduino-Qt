@@ -2,6 +2,7 @@
 
 #include <QSerialPort>
 #include <QSet>
+#include <QStringList>
 #include <QTimer>
 #include <QVector>
 #include <QWidget>
@@ -61,8 +62,11 @@ public:
     explicit RobotControlWindow(bool offline = false);
     RobotControlWindow(bool offline, RobotTransport* transport, const Timings& timings,
                        const QString& stateFilePath = QString(),
-                       const QString& legacyStateFilePath = QString());
+                       const QStringList& legacyStateFilePaths = QStringList());
     ~RobotControlWindow() override;
+
+    static QString defaultStateFilePath(bool offline);
+    static QStringList defaultLegacyStateFilePaths(bool offline);
 
     enum class LinkState { Disconnected, BootWait, HandshakeWait, Ready };
     enum class AutoState {
@@ -137,7 +141,7 @@ private:
 
     Timings timings_;
     QString stateFilePath_;
-    QString legacyStateFilePath_;
+    QStringList legacyStateFilePaths_;
     RobotTransport* transport_;
     QTimer repeat_, settle_, autoTimer_;
 

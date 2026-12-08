@@ -12,6 +12,7 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStackedWidget>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
@@ -730,7 +731,7 @@ private slots:
         QCOMPARE(w.autoState(), RobotControlWindow::AutoState::Saved);
     }
 
-    // Legacy QSettings path (from renamed RobotTichHopQt executable) preserves unverified warnings
+    // Legacy QSettings paths preserve unverified warnings and fail closed on conflicts
     void test15_legacyQSettingsCompatibilityPreservesWarnings()
     {
         // Case A: Legacy path holds auto_unverified=true while new path does not exist yet
@@ -746,7 +747,7 @@ private slots:
             }
 
             auto* tr = new FakeRobotTransport();
-            RobotControlWindow w(false, tr, fastTimings(), newPath, legacyPath);
+            RobotControlWindow w(false, tr, fastTimings(), newPath, QStringList{legacyPath});
             w.resize(1000, 680);
             w.show();
             QVERIFY(QTest::qWaitForWindowActive(&w));
@@ -755,8 +756,9 @@ private slots:
             QCOMPARE(w.autoState(), RobotControlWindow::AutoState::Unverified);
             QVERIFY(w.hasUnverifiedAuto());
 
-            // Verify warning was migrated to the new path
+            // Verify warning was copied to the new path and the legacy file was preserved
             QVERIFY(QFileInfo::exists(newPath));
+            QVERIFY(QFileInfo::exists(legacyPath));
             QSettings migrated(newPath, QSettings::IniFormat);
             QCOMPARE(migrated.value(QStringLiteral("auto_unverified")).toBool(), true);
 
@@ -785,13 +787,14 @@ private slots:
             }
 
             auto* tr = new FakeRobotTransport();
-            RobotControlWindow w(false, tr, fastTimings(), newPath, legacyPath);
+            RobotControlWindow w(false, tr, fastTimings(), newPath, QStringList{legacyPath});
             w.resize(1000, 680);
             w.show();
             QVERIFY(QTest::qWaitForWindowActive(&w));
 
             QVERIFY(w.hasStorageError());
             QCOMPARE(w.autoState(), RobotControlWindow::AutoState::Unverified);
+            QVERIFY(QFileInfo::exists(legacyPath));
         }
 
         // Case C: Clean legacy file (auto_unverified=false) keeps normal initial state
@@ -807,13 +810,191 @@ private slots:
             }
 
             auto* tr = new FakeRobotTransport();
-            RobotControlWindow w(false, tr, fastTimings(), newPath, legacyPath);
+            RobotControlWindow w(false, tr, fastTimings(), newPath, QStringList{legacyPath});
             w.resize(1000, 680);
             w.show();
             QVERIFY(QTest::qWaitForWindowActive(&w));
 
             QVERIFY(!w.hasStorageError());
             QCOMPARE(w.autoState(), RobotControlWindow::AutoState::NotSaved);
+        }
+
+        // Case D: Conflicting state files across locations fail closed without deleting either file
+        {
+            QTemporaryDir dir;
+            const QString newPath = dir.filePath(QStringLiteral("Roaming/ObstacleAvoidanceRobotQt/auto_state.ini"));
+            const QString legacyRoaming = dir.filePath(QStringLiteral("Roaming/RobotTichHopQt/auto_state.ini"));
+            const QString legacyLocal = dir.filePath(QStringLiteral("Local/RobotTichHopQt/auto_state.ini"));
+            QVERIFY(QDir().mkpath(QFileInfo(newPath).absolutePath()));
+            QVERIFY(QDir().mkpath(QFileInfo(legacyRoaming).absolutePath()));
+            QVERIFY(QDir().mkpath(QFileInfo(legacyLocal).absolutePath()));
+            {
+                QFile f(newPath);
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                f.write("auto_unverified=false\n");
+            }
+            {
+                QFile f(legacyRoaming);
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                f.write("auto_unverified=true\n");
+            }
+
+            auto* tr = new FakeRobotTransport();
+            RobotControlWindow w(false, tr, fastTimings(), newPath, QStringList{legacyRoaming, legacyLocal});
+            w.resize(1000, 680);
+            w.show();
+            QVERIFY(QTest::qWaitForWindowActive(&w));
+
+            QVERIFY(w.hasStorageError());
+            QCOMPARE(w.autoState(), RobotControlWindow::AutoState::Unverified);
+            QVERIFY(QFileInfo::exists(newPath));
+            QVERIFY(QFileInfo::exists(legacyRoaming));
+        }
+
+        // Case E: Conflicting keys inside a single state file fail closed
+        {
+            QTemporaryDir dir;
+            const QString stateFile = dir.filePath(QStringLiteral("conflict_single.ini"));
+            {
+                QFile f(stateFile);
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                f.write("auto_unverified=false\nauto_state=5\n");
+            }
+
+            auto* tr = new FakeRobotTransport();
+            RobotControlWindow w(false, tr, fastTimings(), stateFile);
+            w.resize(1000, 680);
+            w.show();
+            QVERIFY(QTest::qWaitForWindowActive(&w));
+
+            QVERIFY(w.hasStorageError());
+            QCOMPARE(w.autoState(), RobotControlWindow::AutoState::Unverified);
+        }
+    }
+
+    // Actual default QStandardPaths resolver covers Roaming AppDataLocation and intermediate Local path
+    void test16_defaultPathResolverAndIsolatedDefaultConstructor()
+    {
+        const QString savedAppName = QCoreApplication::applicationName();
+        const bool savedTestMode = QStandardPaths::isTestModeEnabled();
+        struct RestoreGuard {
+            QString appName;
+            bool testMode;
+            QStringList filesToClean;
+            ~RestoreGuard() {
+                for (const QString& f : filesToClean) QFile::remove(f);
+                QStandardPaths::setTestModeEnabled(testMode);
+                QCoreApplication::setApplicationName(appName);
+            }
+        } guard{savedAppName, savedTestMode, {}};
+
+        // Part A: Verify actual non-test-mode path resolution (read-only, no writes to real user data)
+        QStandardPaths::setTestModeEnabled(false);
+        QCoreApplication::setApplicationName(QStringLiteral("RobotTichHopQt"));
+        const QString expectedOriginalRoaming = QDir::cleanPath(
+            QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/auto_state.ini"));
+        const QString expectedIntermediateLocal = QDir::cleanPath(
+            QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/RobotTichHopQt/auto_state.ini"));
+
+        QCoreApplication::setApplicationName(QStringLiteral("ObstacleAvoidanceRobotQt"));
+        const QString expectedCurrentPrimary = QDir::cleanPath(
+            QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/auto_state.ini"));
+
+        QCOMPARE(RobotControlWindow::defaultStateFilePath(true), QString());
+        QVERIFY(RobotControlWindow::defaultLegacyStateFilePaths(true).isEmpty());
+        QCOMPARE(RobotControlWindow::defaultStateFilePath(false), expectedCurrentPrimary);
+
+        const QStringList resolvedLegacy = RobotControlWindow::defaultLegacyStateFilePaths(false);
+        QVERIFY2(resolvedLegacy.contains(expectedOriginalRoaming),
+                 qPrintable(QStringLiteral("Missing original AppDataLocation path: ") + expectedOriginalRoaming));
+        QVERIFY2(resolvedLegacy.contains(expectedIntermediateLocal),
+                 qPrintable(QStringLiteral("Missing intermediate GenericDataLocation path: ") + expectedIntermediateLocal));
+#ifdef Q_OS_WIN
+        QVERIFY(expectedCurrentPrimary.contains(QStringLiteral("/AppData/Roaming/ObstacleAvoidanceRobotQt/auto_state.ini"),
+                                                Qt::CaseInsensitive));
+        QVERIFY(expectedOriginalRoaming.contains(QStringLiteral("/AppData/Roaming/RobotTichHopQt/auto_state.ini"),
+                                                 Qt::CaseInsensitive));
+        QVERIFY(expectedIntermediateLocal.contains(QStringLiteral("/AppData/Local/RobotTichHopQt/auto_state.ini"),
+                                                   Qt::CaseInsensitive));
+#endif
+
+        // Part B: Verify actual 1-argument RobotControlWindow(false) using isolated QStandardPaths test mode
+        QStandardPaths::setTestModeEnabled(true);
+        QCoreApplication::setApplicationName(QStringLiteral("RobotTichHopQt"));
+        const QString testOriginalLegacy = QDir::cleanPath(
+            QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/auto_state.ini"));
+        const QString testIntermediateLegacy = QDir::cleanPath(
+            QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/RobotTichHopQt/auto_state.ini"));
+
+        QCoreApplication::setApplicationName(QStringLiteral("ObstacleAvoidanceRobotQt"));
+        const QString testPrimary = RobotControlWindow::defaultStateFilePath(false);
+        const QStringList testLegacyList = RobotControlWindow::defaultLegacyStateFilePaths(false);
+        QVERIFY(testLegacyList.contains(testOriginalLegacy));
+        QVERIFY(testLegacyList.contains(testIntermediateLegacy));
+        guard.filesToClean = QStringList{testPrimary, testOriginalLegacy, testIntermediateLegacy};
+
+        auto cleanTestFiles = [&]() {
+            QFile::remove(testPrimary);
+            QFile::remove(testOriginalLegacy);
+            QFile::remove(testIntermediateLegacy);
+        };
+
+        // Subcase B1: Original AppDataLocation (Roaming) warning detected by default constructor
+        cleanTestFiles();
+        QVERIFY(QDir().mkpath(QFileInfo(testOriginalLegacy).absolutePath()));
+        {
+            QFile f(testOriginalLegacy);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("auto_unverified=true\n");
+        }
+        {
+            RobotControlWindow w(false);
+            QVERIFY(!w.hasStorageError());
+            QCOMPARE(w.autoState(), RobotControlWindow::AutoState::Unverified);
+            QVERIFY(w.hasUnverifiedAuto());
+            QVERIFY(QFileInfo::exists(testPrimary));
+            QVERIFY(QFileInfo::exists(testOriginalLegacy));
+        }
+
+        // Subcase B2: Intermediate GenericDataLocation (Local) warning detected by default constructor
+        if (testIntermediateLegacy != testOriginalLegacy) {
+            cleanTestFiles();
+            QVERIFY(QDir().mkpath(QFileInfo(testIntermediateLegacy).absolutePath()));
+            {
+                QFile f(testIntermediateLegacy);
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                f.write("auto_unverified=true\n");
+            }
+            {
+                RobotControlWindow w(false);
+                QVERIFY(!w.hasStorageError());
+                QCOMPARE(w.autoState(), RobotControlWindow::AutoState::Unverified);
+                QVERIFY(w.hasUnverifiedAuto());
+                QVERIFY(QFileInfo::exists(testPrimary));
+                QVERIFY(QFileInfo::exists(testIntermediateLegacy));
+            }
+        }
+
+        // Subcase B3: Conflicting default primary (false) vs original legacy (true) fails closed
+        cleanTestFiles();
+        QVERIFY(QDir().mkpath(QFileInfo(testPrimary).absolutePath()));
+        QVERIFY(QDir().mkpath(QFileInfo(testOriginalLegacy).absolutePath()));
+        {
+            QFile f(testPrimary);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("auto_unverified=false\n");
+        }
+        {
+            QFile f(testOriginalLegacy);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("auto_unverified=true\n");
+        }
+        {
+            RobotControlWindow w(false);
+            QVERIFY(w.hasStorageError());
+            QCOMPARE(w.autoState(), RobotControlWindow::AutoState::Unverified);
+            QVERIFY(QFileInfo::exists(testPrimary));
+            QVERIFY(QFileInfo::exists(testOriginalLegacy));
         }
     }
 };

@@ -64,23 +64,6 @@ private:
     QSerialPort serial_;
 };
 
-QString defaultStateFilePath(bool offline)
-{
-    if (offline) return QString();
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    if (dir.isEmpty()) return QString();
-    return dir + QStringLiteral("/auto_state.ini");
-}
-
-// Preserve safety warnings written by the legacy executable name ("RobotTichHopQt").
-QString defaultLegacyStateFilePath(bool offline)
-{
-    if (offline) return QString();
-    const QString genericDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-    if (genericDir.isEmpty()) return QString();
-    return genericDir + QStringLiteral("/RobotTichHopQt/auto_state.ini");
-}
-
 enum class PersistedFileState { Missing, Clean, Unverified, Error };
 
 PersistedFileState readPersistedStateFile(const QString& path)
@@ -103,15 +86,32 @@ PersistedFileState readPersistedStateFile(const QString& path)
 
     const QVariant value = settings.value(QStringLiteral("auto_unverified"));
     const QString text = value.toString().trimmed().toLower();
-    if (value.metaType().id() == QMetaType::Bool ||
-        text == QLatin1String("true") || text == QLatin1String("1")) {
-        return value.toBool() ? PersistedFileState::Unverified : PersistedFileState::Clean;
-    }
-    if (text == QLatin1String("false") || text == QLatin1String("0")) {
-        return PersistedFileState::Clean;
+    bool unverified = false;
+    if (value.metaType().id() == QMetaType::Bool) {
+        unverified = value.toBool();
+    } else if (text == QLatin1String("true") || text == QLatin1String("1")) {
+        unverified = true;
+    } else if (text == QLatin1String("false") || text == QLatin1String("0")) {
+        unverified = false;
+    } else {
+        return PersistedFileState::Error;
     }
 
-    return PersistedFileState::Error;
+    // Cross-check optional auto_state field for internal consistency.
+    if (settings.contains(QStringLiteral("auto_state"))) {
+        bool ok = false;
+        const int stateInt = settings.value(QStringLiteral("auto_state")).toInt(&ok);
+        constexpr int kNotSaved = static_cast<int>(RobotControlWindow::AutoState::NotSaved);
+        constexpr int kUnverified = static_cast<int>(RobotControlWindow::AutoState::Unverified);
+        if (!ok || stateInt < kNotSaved || stateInt > kUnverified) {
+            return PersistedFileState::Error;
+        }
+        if ((stateInt != kNotSaved) != unverified) {
+            return PersistedFileState::Error;
+        }
+    }
+
+    return unverified ? PersistedFileState::Unverified : PersistedFileState::Clean;
 }
 
 } // namespace
@@ -245,19 +245,61 @@ static QWidget* page()
 // Construction and UI assembly
 // ===========================================================================
 
+QString RobotControlWindow::defaultStateFilePath(bool offline)
+{
+    if (offline) return QString();
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (dir.isEmpty()) return QString();
+    return QDir::cleanPath(dir + QStringLiteral("/auto_state.ini"));
+}
+
+QStringList RobotControlWindow::defaultLegacyStateFilePaths(bool offline)
+{
+    if (offline) return {};
+
+    QStringList paths;
+    const QString primary = defaultStateFilePath(false);
+    auto appendUnique = [&](const QString& candidate) {
+        const QString clean = QDir::cleanPath(candidate);
+        if (!clean.isEmpty() && clean != primary && !paths.contains(clean)) {
+            paths.append(clean);
+        }
+    };
+
+    // 1. Original QStandardPaths::AppDataLocation path used by "RobotTichHopQt"
+    //    (Windows Roaming AppData, macOS Application Support, Linux ~/.local/share).
+    const QString appDataDir = QDir::cleanPath(
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+    if (!appDataDir.isEmpty()) {
+        const QString appDataParent = QFileInfo(appDataDir).path();
+        if (!appDataParent.isEmpty() && appDataParent != appDataDir) {
+            appendUnique(appDataParent + QStringLiteral("/RobotTichHopQt/auto_state.ini"));
+        }
+    }
+
+    // 2. Intermediate GenericDataLocation path (Windows Local AppData) from the initial rename.
+    const QString genericDataDir = QDir::cleanPath(
+        QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
+    if (!genericDataDir.isEmpty()) {
+        appendUnique(genericDataDir + QStringLiteral("/RobotTichHopQt/auto_state.ini"));
+    }
+
+    return paths;
+}
+
 RobotControlWindow::RobotControlWindow(bool offline)
     : RobotControlWindow(offline, nullptr, Timings{},
                          defaultStateFilePath(offline),
-                         defaultLegacyStateFilePath(offline))
+                         defaultLegacyStateFilePaths(offline))
 {
 }
 
 RobotControlWindow::RobotControlWindow(bool offline, RobotTransport* transport, const Timings& timings,
                                        const QString& stateFilePath,
-                                       const QString& legacyStateFilePath)
+                                       const QStringList& legacyStateFilePaths)
     : timings_(timings),
       stateFilePath_(stateFilePath),
-      legacyStateFilePath_(legacyStateFilePath),
+      legacyStateFilePaths_(legacyStateFilePaths),
       transport_(transport ? transport : new QtSerialTransport(this)),
       offline_(offline)
 {
@@ -337,23 +379,36 @@ void RobotControlWindow::loadPersistedAutoState()
     }
 
     const PersistedFileState primary = readPersistedStateFile(stateFilePath_);
-    PersistedFileState legacy = PersistedFileState::Missing;
-    if (!legacyStateFilePath_.isEmpty() && legacyStateFilePath_ != stateFilePath_) {
-        legacy = readPersistedStateFile(legacyStateFilePath_);
+    bool hasError = (primary == PersistedFileState::Error);
+    bool hasClean = (primary == PersistedFileState::Clean);
+    bool hasUnverified = (primary == PersistedFileState::Unverified);
+
+    QStringList checkedPaths;
+    checkedPaths.append(QDir::cleanPath(stateFilePath_));
+    for (const QString& legacyPath : legacyStateFilePaths_) {
+        const QString clean = QDir::cleanPath(legacyPath);
+        if (clean.isEmpty() || checkedPaths.contains(clean)) continue;
+        checkedPaths.append(clean);
+
+        const PersistedFileState state = readPersistedStateFile(clean);
+        if (state == PersistedFileState::Error) hasError = true;
+        else if (state == PersistedFileState::Clean) hasClean = true;
+        else if (state == PersistedFileState::Unverified) hasUnverified = true;
     }
 
-    if (primary == PersistedFileState::Error || legacy == PersistedFileState::Error) {
+    // Fail closed on any unreadable, invalid, or conflicting state files.
+    if (hasError || (hasClean && hasUnverified)) {
         storageError_ = true;
         autoState_ = AutoState::Unverified;
         operatorSafetyConfirmed_ = false;
         return;
     }
 
-    if (primary == PersistedFileState::Unverified || legacy == PersistedFileState::Unverified) {
+    if (hasUnverified) {
         autoState_ = AutoState::Unverified;
         operatorSafetyConfirmed_ = false;
         if (primary != PersistedFileState::Unverified) {
-            // Migrate legacy unverified warning to the current application path (fail closed if write fails).
+            // Preserve legacy warning in the current path without deleting legacy files.
             persistAutoState(true, AutoState::Unverified);
         }
     }
