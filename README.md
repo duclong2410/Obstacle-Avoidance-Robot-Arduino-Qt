@@ -7,8 +7,6 @@
 
 A dual-mode four-wheel ultrasonic obstacle-avoidance robot combining **Arduino Uno** embedded firmware (`firmware/ObstacleAvoidanceRobot/ObstacleAvoidanceRobot.ino`) with a **Qt 6 (C++17)** desktop control application (`src/`). Built and demonstrated on physical hardware, the system operates reliably in both USB-tethered manual driving and untethered battery-powered autonomous navigation.
 
-**Project Lead & Primary Developer:** Trần Đức Long
-
 <p align="center">
   <img src="docs/images/robot-prototype.png" alt="Four-Wheel Ultrasonic Obstacle Avoidance Robot Prototype" width="600">
 </p>
@@ -124,13 +122,13 @@ USB Serial at **`115200` baud (`8N1`)**, processing up to `32` queued bytes per 
 
 | Direction | Token | Action / Meaning |
 |---|---|---|
-| Qt → Arduino | `?` | Handshake probe (accepted only in `HandshakeWait`); stops `AUTONOMOUS` if active |
+| Qt → Arduino | `?` | Handshake probe; stops `AUTONOMOUS` if active |
 | Qt → Arduino | `M` / `B` | Enter `MANUAL` (no ACK) / Save `0xA71C` at EEPROM address `16` when `IDLE` |
 | Qt → Arduino | `U` / `D` / `L` / `R` | Forward / Reverse / Turn Left / Turn Right (repeated every `65 ms`) |
 | Qt → Arduino | `S` / `X` | Stop motion in `MANUAL` / Stop motors, detach servo, enter `IDLE`, clear EEPROM |
-| Arduino → Qt | `ROBOT_DUAL_V3` / `PIN_READY` / `IDLE` | Handshake reply / EEPROM token saved / Entered `IDLE` (emitted before `EEPROM.put`) |
+| Arduino → Qt | `ROBOT_DUAL_V3` / `PIN_READY` / `IDLE` | Handshake response (accepted by Qt only during `HandshakeWait`) / EEPROM token saved / Entered `IDLE` (emitted before `EEPROM.put`) |
 
-Because this single-byte protocol has no transaction IDs or EEPROM readback, `RobotControlWindow` persists fail-safe state via `QSettings` before sending `'B'` (reading both current and legacy `RobotTichHopQt` state paths), advances Step 2 only on `PIN_READY` during an active `SavePending` request, and requires explicit operator confirmation before unlocking Manual control after an unresolved Auto state.
+Because this single-byte protocol has no transaction IDs or EEPROM readback, `RobotControlWindow` persists fail-safe state via `QSettings` before sending `'B'` (checking current `AppDataLocation`, legacy `RobotTichHopQt` `AppDataLocation`, and intermediate `GenericDataLocation` paths and failing closed on unreadable, invalid, or conflicting files), advances Step 2 only on `PIN_READY` during an active `SavePending` request, and requires explicit operator confirmation before unlocking Manual control after an unresolved Auto state.
 
 ---
 
@@ -168,9 +166,12 @@ ctest --test-dir build/test --output-on-failure
 
 ### 4. Compile & Upload Arduino Uno Firmware
 
-Tested with **`arduino-cli` 1.6.0**, **Arduino AVR Boards 1.8.8** (`arduino:avr:uno`), **[AFMotor R4 Compatible 1.0.0](https://github.com/PhoenixSmaug/AFMotor-Shield-R4-Compatible)**, **[NewPing 1.9.7](https://bitbucket.org/teckel12/arduino-new-ping/wiki/Home)**, **[Servo 1.3.0](https://www.arduino.cc/reference/en/libraries/servo/)**, and **EEPROM 2.0** (bundled with AVR core). Open `firmware/ObstacleAvoidanceRobot/ObstacleAvoidanceRobot.ino` in Arduino IDE with battery power OFF to upload, or verify compilation via CLI:
+Tested with **`arduino-cli` 1.6.0**, **Arduino AVR Boards 1.8.8** (`arduino:avr:uno`), **[Adafruit Motor Shield R4 Compatible 1.0.0](https://github.com/PhoenixSmaug/AFMotor-Shield-R4-Compatible)**, **[NewPing 1.9.7](https://bitbucket.org/teckel12/arduino-new-ping/wiki/Home)**, **[Servo 1.3.0](https://www.arduino.cc/reference/en/libraries/servo/)**, and **EEPROM 2.0** (bundled with AVR core). Open `firmware/ObstacleAvoidanceRobot/ObstacleAvoidanceRobot.ino` in Arduino IDE with battery power OFF to upload, or install dependencies and verify compilation via CLI:
 
 ```powershell
+arduino-cli core update-index
+arduino-cli core install arduino:avr@1.8.8
+arduino-cli lib install "Adafruit Motor Shield R4 Compatible@1.0.0" "NewPing@1.9.7" "Servo@1.3.0"
 arduino-cli compile --fqbn arduino:avr:uno firmware/ObstacleAvoidanceRobot
 ```
 
@@ -185,7 +186,7 @@ arduino-cli compile --fqbn arduino:avr:uno firmware/ObstacleAvoidanceRobot
 
 ## Validation & Operating Limitations
 
-- **Physical Demonstration & Automated Regression:** The physical 4WD robot running the equivalent firmware logic was successfully demonstrated and operated reliably in both manual and autonomous modes. Recent software updates (full English internationalization, `QSettings` fail-closed handling and legacy path compatibility, handshake timeout, `IDLE` lockout, and stale `PIN_READY` rejection) were validated via `--offline` UI testing, bit-for-bit Arduino Uno `.hex` binary comparison (`6,146 B` flash / `311 B` SRAM), and the 17-case automated Qt Test suite (`tests/test_regression.cpp`) rather than re-tested on physical hardware.
+- **Physical Demonstration & Automated Regression:** The physical 4WD robot running the equivalent firmware logic was successfully demonstrated and operated reliably in both manual and autonomous modes. Recent software updates (full English internationalization, `QSettings` fail-closed handling and legacy path compatibility, handshake timeout, `IDLE` lockout, and stale `PIN_READY` rejection) were validated via `--offline` UI testing, bit-for-bit Arduino Uno `.hex` binary comparison (`6,146 B` flash / `311 B` SRAM), and the automated Qt Test suite in `tests/test_regression.cpp` (**16 functional test methods**; **18 QtTest `PASS` entries** including `initTestCase` and `cleanupTestCase`) rather than re-tested on physical hardware.
 - **Operating Limitations:** No rear ultrasonic sensor (`800 ms` reverse assumes rear clearance); `sonar.ping_cm() == 0` maps to `200 cm` clear; reverse/pivot maneuvers are open-loop without wheel encoders or IMU; pressing two arrow keys simultaneously sends `'S'`; once USB is unplugged for autonomous runs, halt the robot via the battery power switch.
 
 ---
@@ -204,4 +205,4 @@ arduino-cli compile --fqbn arduino:avr:uno firmware/ObstacleAvoidanceRobot
 
 ## Third-Party Notices
 
-No repository-wide source license has been assigned. Third-party assets and external libraries retain their original licenses: **Be Vietnam Pro** ([fonts/OFL.txt](fonts/OFL.txt), SIL OFL 1.1), **AFMotor Shield R4 Compatible** (BSD 3-Clause), **NewPing** (Tim Eckel custom non-fork license, external), **Servo** & **EEPROM** (LGPL-2.1), and **Qt 6** (`Widgets`, `SerialPort`, `Test`, linked dynamically).
+No repository-wide source license has been assigned. Third-party assets and external libraries retain their original licenses: **Be Vietnam Pro** ([fonts/OFL.txt](fonts/OFL.txt), SIL OFL 1.1), **Adafruit Motor Shield R4 Compatible** (BSD 3-Clause), **NewPing** (Tim Eckel custom non-fork license, external), **Servo** & **EEPROM** (LGPL-2.1), and **Qt 6** (`Widgets`, `SerialPort`, `Test`, linked dynamically).
