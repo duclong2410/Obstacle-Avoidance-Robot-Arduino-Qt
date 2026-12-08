@@ -1,4 +1,4 @@
-# === Build Directories & Compiled Artifacts ===
+# Build outputs & compiled artifacts
 build/
 build-*/
 cmake-build-*/
@@ -23,7 +23,7 @@ compile_commands.json
 *.elf
 *.eep
 
-# === Qt Creator Personal Config, Local State & CMake Cache ===
+# IDE configs, caches & local runtime state
 .qtcreator/
 .qtc_clangd/
 .cmake/
@@ -34,7 +34,7 @@ compile_commands.json
 CMakeLists.txt.user*
 auto_state.ini
 
-# === Cache, Temporary & OS Metadata Files ===
+# Temporary & OS files
 *.tmp
 *.temp
 *.bak
@@ -46,25 +46,18 @@ Thumbs.db
 Desktop.ini
 .DS_Store
 
-# === Archives, Local Verification Tests & Legacy Backups ===
+# Archives, local tests & working files
 *.rar
 *.zip
 *.7z
-backup_ban_cu/
-local_tests/
-
-# === Presentation Decks (V4 obsolete; V5 contains student IDs / presenter notes) ===
 *.pptx
-Robot_ne_vat_can_Nhom_2_HUST_V4.pptx
-Robot-ne-vat-can-Nhom-2-HUST-V5.pptx
-
-# === Internal Working Documents ===
+backup*/
+local_tests/
 docs/*.docx
-docs/UI_HIEN_TAI.md
-docs/UI_TAI_LIEU_THAM_KHAO.md
-docs/ui_hien_tai.png
+docs/*.md
+docs/*.png
 
-# === Secrets, Credentials & Environment Files ===
+# Secrets & environment files
 .env
 .env.*
 *.key
