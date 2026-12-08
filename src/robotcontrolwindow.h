@@ -43,9 +43,9 @@ signals:
     void errorOccurred(QSerialPort::SerialPortError error);
 };
 
-// Cửa sổ điều khiển robot, chia thành 4 màn hình đi theo từng bước:
-// 0 Kết nối -> 1 Chọn chế độ -> 2 Lái bằng bàn phím / 3 Chuẩn bị tự chạy
-class ManualWindow : public QWidget
+// Guided 4-screen desktop controller:
+// 0 Connect -> 1 Select Mode -> 2 Keyboard Control / 3 Autonomous Setup
+class RobotControlWindow : public QWidget
 {
     Q_OBJECT
 
@@ -58,10 +58,11 @@ public:
         int repeatIntervalMs = 65;
     };
 
-    explicit ManualWindow(bool offline = false);
-    ManualWindow(bool offline, RobotTransport* transport, const Timings& timings,
-                 const QString& stateFilePath = QString());
-    ~ManualWindow() override;
+    explicit RobotControlWindow(bool offline = false);
+    RobotControlWindow(bool offline, RobotTransport* transport, const Timings& timings,
+                       const QString& stateFilePath = QString(),
+                       const QString& legacyStateFilePath = QString());
+    ~RobotControlWindow() override;
 
     enum class LinkState { Disconnected, BootWait, HandshakeWait, Ready };
     enum class AutoState {
@@ -88,7 +89,7 @@ protected:
 private:
     enum Page { ConnectPage = 0, ModePage = 1, DrivePage = 2, AutoPage = 3 };
 
-    // Dựng giao diện
+    // UI construction and presentation updates
     QWidget* buildHeader();
     QWidget* buildConnectPage();
     QWidget* buildModePage();
@@ -108,12 +109,12 @@ private:
     void backToMode();
     void confirmOperatorSafety();
 
-    // Lưu trạng thái cảnh báo EEPROM qua lần khởi động ứng dụng
+    // Persistent EEPROM safety state across application restarts
     void loadPersistedAutoState();
     bool persistAutoState(bool unverifiedFlag, AutoState stateValue);
     bool setAutoState(AutoState next);
 
-    // Xử lý phản hồi & giao thức Serial
+    // Serial protocol and motion control logic
     void changeMode();
     void changePermission(bool enabled);
     void repeatDirection();
@@ -136,21 +137,22 @@ private:
 
     Timings timings_;
     QString stateFilePath_;
+    QString legacyStateFilePath_;
     RobotTransport* transport_;
     QTimer repeat_, settle_, autoTimer_;
 
-    // Trạng thái nội bộ (ẩn, không hiện trên màn hình)
+    // Internal control state widgets (hidden from view)
     QComboBox* mode_;
     QCheckBox* enable_;
 
-    // Khung chung
+    // Shared layout chrome
     QStackedWidget* pages_;
     QLabel* pill_;
     QLabel* stepDot_[3];
     QLabel* stepText_[3];
     QLabel* status_;
 
-    // Màn hình Kết nối
+    // Screen 1: Connect Robot
     QComboBox* ports_;
     QPushButton* connect_;
     QPushButton* refresh_;
@@ -161,18 +163,18 @@ private:
     QFrame* connectWarnCard_;
     QLabel* connectWarnBody_;
 
-    // Màn hình Chọn chế độ
+    // Screen 2: Select Mode
     QFrame* modeWarnCard_;
     QLabel* modeWarnBody_;
     QPushButton* modeConfirmSafety_;
     QPushButton* startDriveBtn_;
 
-    // Màn hình Lái
+    // Screen 3: Keyboard Control
     QLabel* driveStatus_;
     QLabel* lastCmd_;
     QPushButton* resume_;
 
-    // Màn hình Tự chạy
+    // Screen 4: Autonomous Mode Setup
     struct AutoStep { QFrame* row; QLabel* dot; QPushButton* button; QString action; };
     QVector<AutoStep> autoSteps_;
     QLabel* autoProgress_;

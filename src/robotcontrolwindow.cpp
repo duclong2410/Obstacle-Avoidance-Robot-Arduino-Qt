@@ -1,4 +1,4 @@
-#include "manualwindow.h"
+#include "robotcontrolwindow.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -72,16 +72,58 @@ QString defaultStateFilePath(bool offline)
     return dir + QStringLiteral("/auto_state.ini");
 }
 
+// Preserve safety warnings written by the legacy executable name ("RobotTichHopQt").
+QString defaultLegacyStateFilePath(bool offline)
+{
+    if (offline) return QString();
+    const QString genericDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (genericDir.isEmpty()) return QString();
+    return genericDir + QStringLiteral("/RobotTichHopQt/auto_state.ini");
+}
+
+enum class PersistedFileState { Missing, Clean, Unverified, Error };
+
+PersistedFileState readPersistedStateFile(const QString& path)
+{
+    const QFileInfo fi(path);
+    if (!fi.exists()) return PersistedFileState::Missing;
+    if (fi.isDir()) return PersistedFileState::Error;
+
+    QFile probe(path);
+    if (!probe.open(QIODevice::ReadOnly)) return PersistedFileState::Error;
+    const QByteArray raw = probe.readAll();
+    probe.close();
+
+    QSettings settings(path, QSettings::IniFormat);
+    if (settings.status() != QSettings::NoError) return PersistedFileState::Error;
+
+    if (!settings.contains(QStringLiteral("auto_unverified"))) {
+        return raw.trimmed().isEmpty() ? PersistedFileState::Clean : PersistedFileState::Error;
+    }
+
+    const QVariant value = settings.value(QStringLiteral("auto_unverified"));
+    const QString text = value.toString().trimmed().toLower();
+    if (value.metaType().id() == QMetaType::Bool ||
+        text == QLatin1String("true") || text == QLatin1String("1")) {
+        return value.toBool() ? PersistedFileState::Unverified : PersistedFileState::Clean;
+    }
+    if (text == QLatin1String("false") || text == QLatin1String("0")) {
+        return PersistedFileState::Clean;
+    }
+
+    return PersistedFileState::Error;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
-// Bảng màu và kiểu chữ (đổi ở đây là đổi toàn bộ giao diện)
-// Xanh chủ đạo #1D4ED8 · Xanh lá (thành công) #16A34A · Đỏ (dừng) #DC2626
-// Chữ chính #111827 · Chữ phụ #4B5563 / #6B7280 · Nền #F5F6F8
+// Visual theme and typography tokens
+// Primary #1D4ED8 · Success #16A34A · Danger #DC2626
+// Text #111827 · Muted #4B5563 / #6B7280 · Surface #F5F6F8
 // ---------------------------------------------------------------------------
 static const char* kStyle = R"(
 QWidget { font-family: 'Be Vietnam Pro', 'Segoe UI'; font-size: 14px; color: #111827; }
-ManualWindow, QStackedWidget, QWidget#page { background: #F5F6F8; }
+RobotControlWindow, QStackedWidget, QWidget#page { background: #F5F6F8; }
 QFrame#topbar { background: white; border-bottom: 1px solid #E5E7EB; }
 QFrame[card="true"] { background: white; border: 1px solid #E5E7EB; border-radius: 20px; }
 QFrame[card="warn"] { background: #FFFBEB; border: 1px solid #FDE68A; border-radius: 20px; }
@@ -138,7 +180,7 @@ QPushButton[kind="link"] { background: transparent; color: #1D4ED8; border: none
 QPushButton[kind="link"]:hover { color: #1E3A8A; text-decoration: underline; }
 QPushButton[kind="danger"] { background: #DC2626; color: white; border: none; border-radius: 20px; font-size: 22px; font-weight: 700; min-height: 104px; }
 QPushButton[kind="danger"]:hover { background: #B91C1C; }
-QPushButton[kind="key"] { background: white; color: #374151; border: 1.5px solid #D1D5DB; border-bottom: 4px solid #D1D5DB; border-radius: 16px; font-size: 17px; min-width: 100px; min-height: 100px; }
+QPushButton[kind="key"] { background: white; color: #374151; border: 1.5px solid #D1D5DB; border-bottom: 4px solid #D1D5DB; border-radius: 16px; font-size: 17px; min-width: 112px; min-height: 100px; }
 QPushButton[kind="key"]:disabled { color: #9CA3AF; background: #F9FAFB; }
 QPushButton[kind="key"][active="true"] { background: #1D4ED8; color: white; border: 3px solid #BFDBFE; }
 QComboBox { background: white; border: 1.5px solid #D1D5DB; border-radius: 10px; padding: 0 12px; min-height: 40px; }
@@ -200,31 +242,35 @@ static QWidget* page()
 }
 
 // ===========================================================================
-// Dựng giao diện
+// Construction and UI assembly
 // ===========================================================================
 
-ManualWindow::ManualWindow(bool offline)
-    : ManualWindow(offline, nullptr, Timings{}, defaultStateFilePath(offline))
+RobotControlWindow::RobotControlWindow(bool offline)
+    : RobotControlWindow(offline, nullptr, Timings{},
+                         defaultStateFilePath(offline),
+                         defaultLegacyStateFilePath(offline))
 {
 }
 
-ManualWindow::ManualWindow(bool offline, RobotTransport* transport, const Timings& timings,
-                           const QString& stateFilePath)
+RobotControlWindow::RobotControlWindow(bool offline, RobotTransport* transport, const Timings& timings,
+                                       const QString& stateFilePath,
+                                       const QString& legacyStateFilePath)
     : timings_(timings),
       stateFilePath_(stateFilePath),
+      legacyStateFilePath_(legacyStateFilePath),
       transport_(transport ? transport : new QtSerialTransport(this)),
       offline_(offline)
 {
     if (transport_->parent() == nullptr) transport_->setParent(this);
 
-    setWindowTitle(tr("Robot tránh vật cản · Điều khiển"));
+    setWindowTitle(tr("Obstacle Avoidance Robot · Desktop Control"));
     setMinimumSize(960, 660);
     setAttribute(Qt::WA_StyledBackground);
     setStyleSheet(kStyle);
 
     mode_ = new QComboBox(this);
     mode_->addItem(tr("Manual"));
-    mode_->addItem(tr("Auto bằng pin"));
+    mode_->addItem(tr("Battery Autonomous"));
     mode_->hide();
     enable_ = new QCheckBox(this);
     enable_->hide();
@@ -241,7 +287,7 @@ ManualWindow::ManualWindow(bool offline, RobotTransport* transport, const Timing
     pages_->addWidget(buildAutoPage());
     root->addWidget(pages_, 1);
 
-    status_ = new QLabel(tr("Chưa kết nối"));
+    status_ = new QLabel(tr("Not connected"));
     status_->setObjectName("status");
     status_->setWordWrap(true);
     root->addWidget(status_);
@@ -250,13 +296,13 @@ ManualWindow::ManualWindow(bool offline, RobotTransport* transport, const Timing
     settle_.setSingleShot(true);
     autoTimer_.setSingleShot(true);
 
-    connect(&repeat_, &QTimer::timeout, this, &ManualWindow::repeatDirection);
-    connect(&settle_, &QTimer::timeout, this, &ManualWindow::waitFinished);
-    connect(&autoTimer_, &QTimer::timeout, this, &ManualWindow::autoTimeout);
-    connect(transport_, &RobotTransport::readyRead, this, &ManualWindow::readSerial);
-    connect(transport_, &RobotTransport::errorOccurred, this, &ManualWindow::serialError);
-    connect(mode_, &QComboBox::currentIndexChanged, this, &ManualWindow::changeMode);
-    connect(enable_, &QCheckBox::toggled, this, &ManualWindow::changePermission);
+    connect(&repeat_, &QTimer::timeout, this, &RobotControlWindow::repeatDirection);
+    connect(&settle_, &QTimer::timeout, this, &RobotControlWindow::waitFinished);
+    connect(&autoTimer_, &QTimer::timeout, this, &RobotControlWindow::autoTimeout);
+    connect(transport_, &RobotTransport::readyRead, this, &RobotControlWindow::readSerial);
+    connect(transport_, &RobotTransport::errorOccurred, this, &RobotControlWindow::serialError);
+    connect(mode_, &QComboBox::currentIndexChanged, this, &RobotControlWindow::changeMode);
+    connect(enable_, &QCheckBox::toggled, this, &RobotControlWindow::changePermission);
 
     loadPersistedAutoState();
     refreshPorts();
@@ -264,14 +310,14 @@ ManualWindow::ManualWindow(bool offline, RobotTransport* transport, const Timing
     showPage(ConnectPage);
     updatePill();
     if (storageError_) {
-        status_->setText(tr("Lỗi đọc tệp trạng thái an toàn (QSettings) · Lái tay bị khóa cho đến khi khắc phục"));
+        status_->setText(tr("Failed to read safety state file (QSettings) · Manual control locked until resolved"));
     } else if (hasUnverifiedAuto()) {
-        status_->setText(tr("Cảnh báo: Yêu cầu tự chạy (EEPROM) từ phiên trước chưa được xác minh đã xóa"));
+        status_->setText(tr("Warning: Autonomous mode request (EEPROM) from a previous session has not been verified as cleared"));
     }
     qApp->installEventFilter(this);
 }
 
-ManualWindow::~ManualWindow()
+RobotControlWindow::~RobotControlWindow()
 {
     qApp->removeEventFilter(this);
     const bool preserveAutoEeprom = (autoState_ == AutoState::Saved ||
@@ -279,7 +325,7 @@ ManualWindow::~ManualWindow()
     closeLink(QString(), !preserveAutoEeprom);
 }
 
-void ManualWindow::loadPersistedAutoState()
+void RobotControlWindow::loadPersistedAutoState()
 {
     if (stateFilePath_.isEmpty()) {
         if (!offline_) {
@@ -290,66 +336,30 @@ void ManualWindow::loadPersistedAutoState()
         return;
     }
 
-    const QFileInfo fi(stateFilePath_);
-    if (!fi.exists()) {
-        // Lần chạy đầu bình thường: tệp chưa tồn tại.
-        return;
+    const PersistedFileState primary = readPersistedStateFile(stateFilePath_);
+    PersistedFileState legacy = PersistedFileState::Missing;
+    if (!legacyStateFilePath_.isEmpty() && legacyStateFilePath_ != stateFilePath_) {
+        legacy = readPersistedStateFile(legacyStateFilePath_);
     }
 
-    if (fi.isDir()) {
+    if (primary == PersistedFileState::Error || legacy == PersistedFileState::Error) {
         storageError_ = true;
         autoState_ = AutoState::Unverified;
         operatorSafetyConfirmed_ = false;
         return;
     }
 
-    QFile probe(stateFilePath_);
-    if (!probe.open(QIODevice::ReadOnly)) {
-        storageError_ = true;
+    if (primary == PersistedFileState::Unverified || legacy == PersistedFileState::Unverified) {
         autoState_ = AutoState::Unverified;
         operatorSafetyConfirmed_ = false;
-        return;
-    }
-    const QByteArray raw = probe.readAll();
-    probe.close();
-
-    QSettings settings(stateFilePath_, QSettings::IniFormat);
-    if (settings.status() != QSettings::NoError) {
-        storageError_ = true;
-        autoState_ = AutoState::Unverified;
-        operatorSafetyConfirmed_ = false;
-        return;
-    }
-
-    if (!settings.contains(QStringLiteral("auto_unverified"))) {
-        if (!raw.trimmed().isEmpty()) {
-            storageError_ = true;
-            autoState_ = AutoState::Unverified;
-            operatorSafetyConfirmed_ = false;
+        if (primary != PersistedFileState::Unverified) {
+            // Migrate legacy unverified warning to the current application path (fail closed if write fails).
+            persistAutoState(true, AutoState::Unverified);
         }
-        return;
     }
-
-    const QVariant v = settings.value(QStringLiteral("auto_unverified"));
-    const QString s = v.toString().trimmed().toLower();
-    if (v.metaType().id() == QMetaType::Bool || s == QLatin1String("true") || s == QLatin1String("1")) {
-        if (v.toBool()) {
-            autoState_ = AutoState::Unverified;
-            operatorSafetyConfirmed_ = false;
-        }
-        return;
-    }
-    if (s == QLatin1String("false") || s == QLatin1String("0")) {
-        return;
-    }
-
-    // Giá trị không hợp lệ -> fail closed.
-    storageError_ = true;
-    autoState_ = AutoState::Unverified;
-    operatorSafetyConfirmed_ = false;
 }
 
-bool ManualWindow::persistAutoState(bool unverifiedFlag, AutoState stateValue)
+bool RobotControlWindow::persistAutoState(bool unverifiedFlag, AutoState stateValue)
 {
     if (storageError_) return false;
     if (stateFilePath_.isEmpty()) {
@@ -391,7 +401,7 @@ bool ManualWindow::persistAutoState(bool unverifiedFlag, AutoState stateValue)
     return true;
 }
 
-bool ManualWindow::setAutoState(AutoState next)
+bool RobotControlWindow::setAutoState(AutoState next)
 {
     autoState_ = next;
     if (next == AutoState::SavePending ||
@@ -409,7 +419,7 @@ bool ManualWindow::setAutoState(AutoState next)
     return ok;
 }
 
-QWidget* ManualWindow::buildHeader()
+QWidget* RobotControlWindow::buildHeader()
 {
     auto* bar = new QFrame;
     bar->setObjectName("topbar");
@@ -421,10 +431,10 @@ QWidget* ManualWindow::buildHeader()
     logo->setAlignment(Qt::AlignCenter);
     row->addWidget(logo);
     row->addSpacing(8);
-    row->addWidget(text(tr("Robot tránh vật cản"), "brand"));
+    row->addWidget(text(tr("Obstacle Avoidance Robot"), "brand"));
     row->addStretch();
 
-    const QString names[3] = { tr("Kết nối"), tr("Chọn chế độ"), tr("Điều khiển") };
+    const QString names[3] = { tr("Connect"), tr("Select Mode"), tr("Control") };
     for (int i = 0; i < 3; ++i) {
         if (i > 0) {
             auto* line = new QFrame;
@@ -450,8 +460,8 @@ QWidget* ManualWindow::buildHeader()
     return bar;
 }
 
-// --- Màn hình 1: Kết nối -----------------------------------------------------
-QWidget* ManualWindow::buildConnectPage()
+// --- Screen 1: Connect Robot -------------------------------------------------
+QWidget* RobotControlWindow::buildConnectPage()
 {
     auto* w = page();
     auto* row = new QHBoxLayout(w);
@@ -463,13 +473,18 @@ QWidget* ManualWindow::buildConnectPage()
     left->addStretch();
     auto* head = new QVBoxLayout;
     head->setSpacing(6);
-    head->addWidget(text(tr("Kết nối với robot"), "h1"));
-    head->addWidget(text(tr("Làm theo 2 bước dưới đây. Chỉ mất vài giây."), "lead", true));
+    head->addWidget(text(tr("Connect to Robot"), "h1"));
+    head->addWidget(text(tr("Follow the two steps below. Setup takes only a few seconds."), "lead", true));
     left->addLayout(head);
 
-    const QString titles[2] = { tr("Cắm cáp USB từ robot vào máy tính"), tr("Bấm nút “Kết nối robot”") };
-    const QString subs[2] = { tr("Đèn nhỏ trên mạch Arduino sẽ sáng lên."),
-                              tr("App ưu tiên cổng Arduino/CH340 và xác minh phản hồi từ robot.") };
+    const QString titles[2] = {
+        tr("Connect the robot to your PC via USB"),
+        tr("Click \"Connect Robot\"")
+    };
+    const QString subs[2] = {
+        tr("The power LED on the Arduino board should illuminate."),
+        tr("The app prioritizes Arduino/CH340 ports and verifies the firmware handshake.")
+    };
     for (int i = 0; i < 2; ++i) {
         auto* item = new QHBoxLayout;
         item->setSpacing(16);
@@ -489,7 +504,7 @@ QWidget* ManualWindow::buildConnectPage()
     auto* cw = new QVBoxLayout(connectWarnCard_);
     cw->setContentsMargins(18, 14, 18, 14);
     cw->setSpacing(4);
-    cw->addWidget(text(tr("Cảnh báo trạng thái Auto (EEPROM)"), "warnTitle"));
+    cw->addWidget(text(tr("Autonomous State Warning (EEPROM)"), "warnTitle"));
     connectWarnBody_ = text(QString(), "warnBody", true);
     cw->addWidget(connectWarnBody_);
     connectWarnCard_->hide();
@@ -520,12 +535,12 @@ QWidget* ManualWindow::buildConnectPage()
     ports_->hide();
     col->addWidget(ports_);
 
-    connect_ = button(tr("Kết nối robot"), "primary");
+    connect_ = button(tr("Connect Robot"), "primary");
     col->addWidget(connect_);
 
     auto* links = new QHBoxLayout;
-    otherPort_ = button(tr("Chọn cổng khác"), "link");
-    refresh_ = button(tr("Tìm lại"), "link");
+    otherPort_ = button(tr("Choose another port"), "link");
+    refresh_ = button(tr("Refresh"), "link");
     links->addStretch();
     links->addWidget(otherPort_);
     links->addWidget(refresh_);
@@ -537,9 +552,9 @@ QWidget* ManualWindow::buildConnectPage()
     line->setStyleSheet("background: #E5E7EB; border: none;");
     col->addWidget(line);
 
-    col->addWidget(text(tr("Không thấy robot?"), "title"));
-    col->addWidget(text(tr("• Rút cáp ra cắm lại, hoặc thử cáp USB khác\n"
-                           "• Kiểm tra robot đã nạp chương trình RobotTichHop"), "body", true));
+    col->addWidget(text(tr("Robot not detected?"), "title"));
+    col->addWidget(text(tr("• Unplug and reconnect the USB cable, or try another cable\n"
+                           "• Verify ObstacleAvoidanceRobot.ino is uploaded to the Arduino"), "body", true));
 
     auto* right = new QVBoxLayout;
     right->addStretch();
@@ -547,24 +562,24 @@ QWidget* ManualWindow::buildConnectPage()
     right->addStretch();
     row->addLayout(right, 1);
 
-    connect(connect_, &QPushButton::clicked, this, &ManualWindow::toggleConnection);
-    connect(refresh_, &QPushButton::clicked, this, &ManualWindow::refreshPorts);
+    connect(connect_, &QPushButton::clicked, this, &RobotControlWindow::toggleConnection);
+    connect(refresh_, &QPushButton::clicked, this, &RobotControlWindow::refreshPorts);
     connect(otherPort_, &QPushButton::clicked, this, [this] { ports_->setVisible(!ports_->isVisible()); });
-    connect(ports_, &QComboBox::currentIndexChanged, this, &ManualWindow::updateFoundCard);
+    connect(ports_, &QComboBox::currentIndexChanged, this, &RobotControlWindow::updateFoundCard);
     return w;
 }
 
-// --- Màn hình 2: Chọn chế độ ---------------------------------------------------
-QWidget* ManualWindow::buildModePage()
+// --- Screen 2: Select Mode ---------------------------------------------------
+QWidget* RobotControlWindow::buildModePage()
 {
     auto* w = page();
     auto* col = new QVBoxLayout(w);
-    col->setContentsMargins(56, 36, 56, 36);
-    col->setSpacing(22);
+    col->setContentsMargins(56, 26, 56, 24);
+    col->setSpacing(16);
     auto* head = new QVBoxLayout;
     head->setSpacing(6);
-    head->addWidget(text(tr("Bạn muốn robot làm gì?"), "h1"));
-    head->addWidget(text(tr("Chọn một trong hai cách. Bạn có thể đổi lại bất cứ lúc nào."), "lead", true));
+    head->addWidget(text(tr("Select Operating Mode"), "h1"));
+    head->addWidget(text(tr("Choose how you want to operate the robot. You can switch modes at any time."), "lead", true));
     col->addLayout(head);
 
     modeWarnCard_ = card("warn");
@@ -573,12 +588,12 @@ QWidget* ManualWindow::buildModePage()
     mw->setSpacing(16);
     auto* mwt = new QVBoxLayout;
     mwt->setSpacing(4);
-    mwt->addWidget(text(tr("Trạng thái EEPROM Auto chưa được xác minh"), "warnTitle"));
+    mwt->addWidget(text(tr("Unverified Autonomous EEPROM State"), "warnTitle"));
     modeWarnBody_ = text(QString(), "warnBody", true);
     mwt->addWidget(modeWarnBody_);
     mw->addLayout(mwt, 1);
-    modeConfirmSafety_ = button(tr("Tôi đã kiểm tra an toàn thực tế"), "secondary");
-    connect(modeConfirmSafety_, &QPushButton::clicked, this, &ManualWindow::confirmOperatorSafety);
+    modeConfirmSafety_ = button(tr("Confirm Physical Safety"), "secondary");
+    connect(modeConfirmSafety_, &QPushButton::clicked, this, &RobotControlWindow::confirmOperatorSafety);
     mw->addWidget(modeConfirmSafety_, 0, Qt::AlignVCenter);
     modeWarnCard_->hide();
     col->addWidget(modeWarnCard_);
@@ -587,18 +602,18 @@ QWidget* ManualWindow::buildModePage()
     row->setSpacing(24);
     struct Option { QString icon, tone, title, body, note, action; const char* kind; };
     const Option options[2] = {
-        { "↑↓", "blue", tr("Lái bằng bàn phím"),
-          tr("Giữ phím mũi tên để gửi lệnh chạy. Nhả phím là gửi lệnh dừng."),
-          tr("Cần giữ cáp USB khi chạy"), tr("Bắt đầu lái"), "primary" },
-        { "◎", "amber", tr("Tự chạy tránh vật cản"),
-          tr("Lưu chế độ tự chạy vào EEPROM, rút USB và cấp nguồn pin độc lập cho Arduino và motor."),
-          tr("Có hướng dẫn từng bước"), tr("Chuẩn bị tự chạy"), "secondary" },
+        { "↑↓", "blue", tr("Keyboard Control"),
+          tr("Hold an arrow key to send drive commands. Release the key to send STOP."),
+          tr("Requires USB connection while driving"), tr("Start Driving"), "primary" },
+        { "◎", "amber", tr("Autonomous Obstacle Avoidance"),
+          tr("Save autonomous mode to EEPROM, unplug USB, and power Arduino and motors by battery."),
+          tr("Guided 5-step checklist"), tr("Setup Autonomous"), "secondary" },
     };
     for (int i = 0; i < 2; ++i) {
         auto* box = card("mode");
         auto* c = new QVBoxLayout(box);
-        c->setContentsMargins(28, 28, 28, 28);
-        c->setSpacing(14);
+        c->setContentsMargins(28, 22, 28, 22);
+        c->setSpacing(12);
         c->addWidget(icon(options[i].icon, options[i].tone.toLatin1().constData(), 56));
         c->addWidget(text(options[i].title, "h2"));
         c->addWidget(text(options[i].body, "body", true));
@@ -610,16 +625,16 @@ QWidget* ManualWindow::buildModePage()
         row->addWidget(box, 1);
         if (i == 0) {
             startDriveBtn_ = go;
-            connect(go, &QPushButton::clicked, this, &ManualWindow::startDriving);
+            connect(go, &QPushButton::clicked, this, &RobotControlWindow::startDriving);
         } else {
-            connect(go, &QPushButton::clicked, this, &ManualWindow::openAuto);
+            connect(go, &QPushButton::clicked, this, &RobotControlWindow::openAuto);
         }
     }
     col->addLayout(row);
 
     auto* bottom = new QHBoxLayout;
-    auto* disconnect = button(tr("Ngắt kết nối"), "link");
-    connect(disconnect, &QPushButton::clicked, this, &ManualWindow::toggleConnection);
+    auto* disconnect = button(tr("Disconnect"), "link");
+    connect(disconnect, &QPushButton::clicked, this, &RobotControlWindow::toggleConnection);
     bottom->addStretch();
     bottom->addWidget(disconnect);
     col->addLayout(bottom);
@@ -627,8 +642,8 @@ QWidget* ManualWindow::buildModePage()
     return w;
 }
 
-// --- Màn hình 3a: Lái bằng bàn phím -------------------------------------------
-QWidget* ManualWindow::buildDrivePage()
+// --- Screen 3: Keyboard Control ----------------------------------------------
+QWidget* RobotControlWindow::buildDrivePage()
 {
     auto* w = page();
     auto* row = new QHBoxLayout(w);
@@ -639,23 +654,23 @@ QWidget* ManualWindow::buildDrivePage()
     auto* m = new QVBoxLayout(main);
     m->setContentsMargins(32, 28, 32, 24);
     m->setSpacing(6);
-    m->addWidget(text(tr("Lái bằng bàn phím"), "h1"));
-    m->addWidget(text(tr("Giữ một phím mũi tên trên bàn phím, hoặc giữ nút bên dưới. Nhả ra sẽ gửi lệnh dừng."), "body", true));
+    m->addWidget(text(tr("Keyboard Control"), "h1"));
+    m->addWidget(text(tr("Hold an arrow key on your keyboard or press a direction button below. Releasing sends a stop command."), "body", true));
     m->addStretch();
 
     auto* keys = new QGridLayout;
     keys->setSpacing(10);
-    keys->addWidget(addDirection(tr("↑\nTiến"), "up", 'U'), 0, 1);
-    keys->addWidget(addDirection(tr("←\nTrái"), "left", 'L'), 1, 0);
-    keys->addWidget(addDirection(tr("↓\nLùi"), "down", 'D'), 1, 1);
-    keys->addWidget(addDirection(tr("→\nPhải"), "right", 'R'), 1, 2);
+    keys->addWidget(addDirection(tr("↑\nForward"), "up", 'U'), 0, 1);
+    keys->addWidget(addDirection(tr("←\nLeft"), "left", 'L'), 1, 0);
+    keys->addWidget(addDirection(tr("↓\nReverse"), "down", 'D'), 1, 1);
+    keys->addWidget(addDirection(tr("→\nRight"), "right", 'R'), 1, 2);
     auto* keysRow = new QHBoxLayout;
     keysRow->addStretch();
     keysRow->addLayout(keys);
     keysRow->addStretch();
     m->addLayout(keysRow);
     m->addStretch();
-    m->addWidget(text(tr("Lưu ý: app chỉ gửi lệnh điều khiển khi cửa sổ này đang ở phía trước."), "muted", true));
+    m->addWidget(text(tr("Note: control commands are only sent while this window is active."), "muted", true));
     row->addWidget(main, 1);
 
     auto* side = new QVBoxLayout;
@@ -665,37 +680,37 @@ QWidget* ManualWindow::buildDrivePage()
     auto* s = new QVBoxLayout(state);
     s->setContentsMargins(24, 22, 24, 22);
     s->setSpacing(4);
-    s->addWidget(text(tr("Lệnh điều khiển"), "muted"));
+    s->addWidget(text(tr("Active Command"), "muted"));
     driveStatus_ = text(QString(), "big");
     s->addWidget(driveStatus_);
-    lastCmd_ = text(tr("Chưa gửi lệnh nào"), "muted");
+    lastCmd_ = text(tr("No commands sent yet"), "muted");
     s->addWidget(lastCmd_);
-    resume_ = button(tr("Tiếp tục lái"), "small");
+    resume_ = button(tr("Resume Driving"), "small");
     s->addSpacing(6);
     s->addWidget(resume_);
     side->addWidget(state);
 
-    auto* halt = button(tr("Dừng khẩn cấp\n(phím Space)"), "danger");
+    auto* halt = button(tr("Emergency Stop\n(Spacebar)"), "danger");
     halt->setFixedWidth(300);
     side->addWidget(halt);
     side->addStretch();
 
-    auto* change = button(tr("Đổi chế độ"), "secondary");
+    auto* change = button(tr("Switch Mode"), "secondary");
     change->setFixedWidth(300);
     side->addWidget(change);
-    auto* disconnect = button(tr("Ngắt kết nối"), "link");
+    auto* disconnect = button(tr("Disconnect"), "link");
     side->addWidget(disconnect, 0, Qt::AlignHCenter);
     row->addLayout(side);
 
-    connect(halt, &QPushButton::clicked, this, &ManualWindow::stop);
-    connect(resume_, &QPushButton::clicked, this, &ManualWindow::startDriving);
-    connect(change, &QPushButton::clicked, this, &ManualWindow::backToMode);
-    connect(disconnect, &QPushButton::clicked, this, &ManualWindow::toggleConnection);
+    connect(halt, &QPushButton::clicked, this, &RobotControlWindow::stop);
+    connect(resume_, &QPushButton::clicked, this, &RobotControlWindow::startDriving);
+    connect(change, &QPushButton::clicked, this, &RobotControlWindow::backToMode);
+    connect(disconnect, &QPushButton::clicked, this, &RobotControlWindow::toggleConnection);
     return w;
 }
 
-// --- Màn hình 3b: Chuẩn bị tự chạy --------------------------------------------
-QWidget* ManualWindow::buildAutoPage()
+// --- Screen 4: Autonomous Mode Setup -----------------------------------------
+QWidget* RobotControlWindow::buildAutoPage()
 {
     auto* w = page();
     auto* row = new QHBoxLayout(w);
@@ -706,16 +721,26 @@ QWidget* ManualWindow::buildAutoPage()
     auto* m = new QVBoxLayout(main);
     m->setContentsMargins(28, 24, 28, 24);
     m->setSpacing(6);
-    m->addWidget(text(tr("Chuẩn bị cho robot tự chạy"), "h1"));
-    m->addWidget(text(tr("Làm lần lượt 5 bước. Bước nào xong sẽ được đánh dấu xanh."), "body", true));
+    m->addWidget(text(tr("Autonomous Mode Setup"), "h1"));
+    m->addWidget(text(tr("Complete the 5 steps in order. Each completed step turns green."), "body", true));
     m->addSpacing(6);
 
     const QString steps[5][3] = {
-        { tr("Tắt công tắc nguồn pin"), tr("Đảm bảo nguồn pin đã tắt trước khi chuẩn bị khi vẫn cắm USB."), tr("Đã tắt") },
-        { tr("Bấm “Lưu chế độ tự chạy”"), tr("Ghi yêu cầu tự chạy vào EEPROM khi vẫn còn kết nối USB."), tr("Lưu chế độ tự chạy") },
-        { tr("Ngắt kết nối và rút cáp USB"), tr("Bấm nút để đóng cổng Serial an toàn trước khi rút cáp USB khỏi robot."), tr("Ngắt kết nối & đã rút") },
-        { tr("Kiểm tra nguồn pin cho Arduino và motor"), tr("Đảm bảo cấu hình nguồn pin thực tế trên mạch cấp điện cho cả Arduino và motor khi không có USB."), tr("Đã kiểm tra") },
-        { tr("Bật công tắc pin trên sàn trống"), tr("Khi cấp nguồn, firmware chờ 5 giây rồi tự chạy tránh vật cản."), tr("Hoàn tất") },
+        { tr("Turn OFF the battery power switch"),
+          tr("Ensure battery power is OFF while preparing the robot over USB."),
+          tr("Confirmed OFF") },
+        { tr("Click \"Save Auto Mode\""),
+          tr("Write the autonomous launch token to EEPROM while USB is connected."),
+          tr("Save Auto Mode") },
+        { tr("Disconnect and unplug the USB cable"),
+          tr("Close the Serial port safely before unplugging USB from the robot."),
+          tr("Disconnect USB") },
+        { tr("Verify battery power for Arduino and motors"),
+          tr("Confirm battery power supplies both the Arduino and motors without USB."),
+          tr("Verified") },
+        { tr("Switch ON battery power on an open floor"),
+          tr("On power-up, the firmware waits 5 seconds before starting obstacle avoidance."),
+          tr("Finish") },
     };
     for (int i = 0; i < 5; ++i) {
         AutoStep step;
@@ -737,7 +762,7 @@ QWidget* ManualWindow::buildAutoPage()
         step.action = steps[i][2];
         step.button = button(step.action, "small");
         r->addWidget(step.button);
-        connect(step.button, &QPushButton::clicked, this, &ManualWindow::autoNext);
+        connect(step.button, &QPushButton::clicked, this, &RobotControlWindow::autoNext);
         m->addWidget(step.row);
         autoSteps_.append(step);
     }
@@ -751,8 +776,8 @@ QWidget* ManualWindow::buildAutoPage()
     auto* wl = new QVBoxLayout(warn);
     wl->setContentsMargins(22, 20, 22, 20);
     wl->setSpacing(8);
-    wl->addWidget(text(tr("Lưu ý an toàn"), "warnTitle"));
-    wl->addWidget(text(tr("Đặt robot trên sàn thoáng cả phía trước và sau, xa mép bàn và cầu thang. Sau khi rút USB, app không thể gửi STOP; muốn dừng hãy tắt công tắc pin."), "warnBody", true));
+    wl->addWidget(text(tr("Safety Notice"), "warnTitle"));
+    wl->addWidget(text(tr("Place the robot on an open floor with front and rear clearance, away from table edges and stairs. After unplugging USB, the app cannot send STOP; use the battery switch to halt the robot."), "warnBody", true));
     side->addWidget(warn);
 
     auto* progress = card();
@@ -760,7 +785,7 @@ QWidget* ManualWindow::buildAutoPage()
     auto* pl = new QVBoxLayout(progress);
     pl->setContentsMargins(22, 20, 22, 20);
     pl->setSpacing(6);
-    pl->addWidget(text(tr("Tiến độ chuẩn bị"), "muted"));
+    pl->addWidget(text(tr("Setup Progress"), "muted"));
     autoProgress_ = text(QString(), "h2", true);
     pl->addWidget(autoProgress_);
     auto* track = new QFrame;
@@ -771,16 +796,16 @@ QWidget* ManualWindow::buildAutoPage()
     pl->addWidget(track);
     side->addWidget(progress);
 
-    autoDone_ = button(tr("Về màn hình đầu"), "primary");
+    autoDone_ = button(tr("Back to Start"), "primary");
     autoDone_->setFixedWidth(280);
     side->addWidget(autoDone_);
     side->addStretch();
-    autoBack_ = button(tr("Quay lại chọn chế độ"), "secondary");
+    autoBack_ = button(tr("Back to Mode Selection"), "secondary");
     autoBack_->setFixedWidth(280);
     side->addWidget(autoBack_);
     row->addLayout(side);
 
-    connect(autoBack_, &QPushButton::clicked, this, &ManualWindow::backToMode);
+    connect(autoBack_, &QPushButton::clicked, this, &RobotControlWindow::backToMode);
     connect(autoDone_, &QPushButton::clicked, this, [this] {
         autoStep_ = 0;
         if (autoState_ == AutoState::Saved) setAutoState(AutoState::Unverified);
@@ -790,21 +815,21 @@ QWidget* ManualWindow::buildAutoPage()
     return w;
 }
 
-QPushButton* ManualWindow::addDirection(const QString& label, const char* name, char direction)
+QPushButton* RobotControlWindow::addDirection(const QString& label, const char* name, char direction)
 {
     auto* b = button(label, "key");
     b->setObjectName(name);
     b->setEnabled(false);
     connect(b, &QPushButton::pressed, this, [this, direction] { move(direction); });
-    connect(b, &QPushButton::released, this, &ManualWindow::release);
+    connect(b, &QPushButton::released, this, &RobotControlWindow::release);
     return b;
 }
 
 // ===========================================================================
-// Cập nhật giao diện theo trạng thái
+// State-driven UI updates
 // ===========================================================================
 
-void ManualWindow::showPage(Page p)
+void RobotControlWindow::showPage(Page p)
 {
     pages_->setCurrentIndex(p);
     updateStepper(p >= DrivePage ? 2 : int(p));
@@ -813,7 +838,7 @@ void ManualWindow::showPage(Page p)
     if (p == AutoPage) updateAutoSteps();
 }
 
-void ManualWindow::updateStepper(int active)
+void RobotControlWindow::updateStepper(int active)
 {
     for (int i = 0; i < 3; ++i) {
         const char* s = i < active ? "done" : (i == active ? "active" : "todo");
@@ -823,65 +848,65 @@ void ManualWindow::updateStepper(int active)
     }
 }
 
-void ManualWindow::updatePill()
+void RobotControlWindow::updatePill()
 {
     if (connected_ && verified_) {
-        pill_->setText(tr("●  Đã kết nối · %1").arg(offline_ ? tr("Mô phỏng") : transport_->portName()));
+        pill_->setText(tr("●  Connected · %1").arg(offline_ ? tr("Simulation") : transport_->portName()));
         setProp(pill_, "state", "on");
     } else if (connected_) {
-        pill_->setText(tr("●  Đang kết nối…"));
+        pill_->setText(tr("●  Connecting…"));
         setProp(pill_, "state", "wait");
     } else {
-        pill_->setText(tr("●  Chưa kết nối"));
+        pill_->setText(tr("●  Disconnected"));
         setProp(pill_, "state", "off");
     }
 }
 
-void ManualWindow::updateFoundCard()
+void RobotControlWindow::updateFoundCard()
 {
     const bool found = ports_->count() > 0;
     foundIcon_->setText(found ? "✓" : "!");
     setProp(foundIcon_, "tone", found ? "green" : "gray");
-    foundTitle_->setText(found ? tr("Đã tìm thấy cổng nối") : tr("Chưa thấy cổng nối"));
+    foundTitle_->setText(found ? tr("Serial Port Detected") : tr("No Serial Port Found"));
     foundSub_->setText(found ? ports_->currentText().simplified()
-                             : tr("Hãy cắm cáp USB rồi bấm “Tìm lại”."));
+                             : tr("Plug in the USB cable and click \"Refresh\"."));
     otherPort_->setVisible(ports_->count() > 1);
 }
 
-void ManualWindow::updateWarnings()
+void RobotControlWindow::updateWarnings()
 {
     const bool warn = hasUnverifiedAuto();
     connectWarnCard_->setVisible(warn);
     if (warn) {
         connectWarnBody_->setText(
             storageError_
-                ? tr("Lỗi đọc/ghi tệp trạng thái an toàn (QSettings). "
-                     "Không thể xác minh trạng thái Auto (EEPROM); lái tay và lưu Auto đang bị khóa.")
-                : tr("Yêu cầu tự chạy (EEPROM) từ trước chưa được xác minh đã xóa. "
-                     "Giữ công tắc pin TẮT khi nối USB và kiểm tra an toàn robot thực tế."));
+                ? tr("Unable to read or write the safety state file (QSettings). "
+                     "Autonomous EEPROM state cannot be verified; Manual driving and Auto saving are locked.")
+                : tr("A previous autonomous mode request (EEPROM) has not been verified as cleared. "
+                     "Keep the battery switch OFF while connected over USB and inspect the physical robot."));
     }
 
     modeWarnCard_->setVisible(warn);
     if (warn) {
         if (storageError_) {
             modeWarnBody_->setText(
-                tr("Lỗi lưu trữ trạng thái an toàn (QSettings). "
-                   "Không thể dùng xác nhận giao diện để bỏ qua lỗi lưu trữ; lái tay đang bị khóa."));
+                tr("Safety state storage error (QSettings). "
+                   "UI confirmation cannot bypass a storage failure; Manual control remains locked."));
         } else if (operatorSafetyConfirmed_) {
             modeWarnBody_->setText(
-                tr("Người vận hành đã xác nhận kiểm tra an toàn thực tế để mở khóa lái tay. "
-                   "Lưu ý: giao thức hiện tại vẫn không xác minh được EEPROM đã xóa."));
+                tr("Operator confirmed physical safety inspection to unlock Manual control. "
+                   "Note: the Serial protocol still cannot read back EEPROM state."));
         } else if (autoState_ == AutoState::CancelRequested) {
             modeWarnBody_->setText(
-                tr("Đã gửi lệnh hủy (X) và đang chờ phản hồi IDLE. Lái tay đang bị khóa."));
+                tr("Cancel command (X) sent; waiting for IDLE response. Manual control is locked."));
         } else if (autoState_ == AutoState::CancelResponded) {
             modeWarnBody_->setText(
-                tr("Đã gửi lệnh hủy (X) và nhận phản hồi IDLE, nhưng giao thức không đọc lại được EEPROM. "
-                   "Hãy kiểm tra an toàn robot thực tế trước khi mở khóa lái tay."));
+                tr("Cancel command (X) sent and IDLE received, but the protocol cannot read back EEPROM. "
+                   "Inspect the physical robot before unlocking Manual control."));
         } else {
             modeWarnBody_->setText(
-                tr("Yêu cầu Auto (EEPROM) chưa được xác minh đã xóa (có thể do hết thời gian chờ, mất PIN_READY hoặc ngắt kết nối). "
-                   "Hãy kiểm tra an toàn robot thực tế trước khi mở khóa lái tay."));
+                tr("Autonomous EEPROM state has not been verified as cleared (for example after a timeout, missed PIN_READY, or disconnect). "
+                   "Inspect the physical robot before unlocking Manual control."));
         }
         modeConfirmSafety_->setVisible(!storageError_ && !operatorSafetyConfirmed_ &&
                                        autoState_ != AutoState::CancelRequested);
@@ -890,17 +915,17 @@ void ManualWindow::updateWarnings()
     startDriveBtn_->setEnabled(canDrive);
 }
 
-void ManualWindow::updateDriveStatus()
+void RobotControlWindow::updateDriveStatus()
 {
     const bool on = enable_->isChecked() && !batteryMode();
-    QString s = tr("Chờ lệnh");
+    QString s = tr("Idle");
     switch (direction_) {
-    case 'U': s = tr("Tiến ↑"); break;
-    case 'D': s = tr("Lùi ↓"); break;
-    case 'L': s = tr("Rẽ trái ←"); break;
-    case 'R': s = tr("Rẽ phải →"); break;
+    case 'U': s = tr("Forward ↑"); break;
+    case 'D': s = tr("Reverse ↓"); break;
+    case 'L': s = tr("Turn Left ←"); break;
+    case 'R': s = tr("Turn Right →"); break;
     }
-    driveStatus_->setText(on ? s : tr("Đã ngừng"));
+    driveStatus_->setText(on ? s : tr("Stopped"));
     setProp(driveStatus_, "idle", !on || direction_ == 'X');
     resume_->setVisible(!on && connected_ && verified_ && !storageError_ && (!hasUnverifiedAuto() || operatorSafetyConfirmed_));
 
@@ -910,7 +935,7 @@ void ManualWindow::updateDriveStatus()
     }
 }
 
-void ManualWindow::updateAutoSteps()
+void RobotControlWindow::updateAutoSteps()
 {
     const bool saving = (autoState_ == AutoState::SavePending);
     const bool cancelling = (autoState_ == AutoState::CancelRequested);
@@ -924,60 +949,60 @@ void ManualWindow::updateAutoSteps()
         st.button->setVisible(i == autoStep_);
         if (i == 1) {
             st.button->setEnabled(!saving && !cancelling && !storageError_);
-            st.button->setText(saving ? tr("Đang lưu…") : st.action);
+            st.button->setText(saving ? tr("Saving…") : st.action);
         } else if (i == 2) {
             st.button->setEnabled(!cancelling);
-            st.button->setText(connected_ ? st.action : tr("Đã rút USB"));
+            st.button->setText(connected_ ? st.action : tr("USB Unplugged"));
         } else {
             st.button->setEnabled(!cancelling);
         }
     }
     const int done = qMin(autoStep_, 5);
     if (storageError_) {
-        autoProgress_->setText(tr("Lỗi lưu trữ · Đã khóa Auto"));
+        autoProgress_->setText(tr("Storage Error · Auto Locked"));
     } else if (cancelling) {
-        autoProgress_->setText(tr("Đã gửi lệnh hủy (X)…"));
+        autoProgress_->setText(tr("Cancel command (X) sent…"));
     } else if (autoState_ == AutoState::CancelResponded) {
-        autoProgress_->setText(tr("Đã nhận IDLE · Chưa xác minh EEPROM"));
+        autoProgress_->setText(tr("IDLE received · EEPROM unverified"));
     } else if (autoState_ == AutoState::Unverified) {
-        autoProgress_->setText(tr("Trạng thái EEPROM chưa xác minh"));
+        autoProgress_->setText(tr("EEPROM state unverified"));
     } else if (done >= 5) {
-        autoProgress_->setText(tr("Hoàn tất 5 / 5 bước chuẩn bị"));
+        autoProgress_->setText(tr("5 / 5 setup steps complete"));
     } else {
-        autoProgress_->setText(tr("%1 / 5 bước").arg(done));
+        autoProgress_->setText(tr("%1 / 5 steps").arg(done));
     }
     autoBar_->setFixedSize(qMax(0, (280 - 44) * done / 5), 8);
     autoDone_->setVisible(done >= 5 && !cancelling);
     autoBack_->setEnabled(!cancelling);
-    autoBack_->setText(cancelling ? tr("Đang chờ phản hồi hủy…")
+    autoBack_->setText(cancelling ? tr("Waiting for cancel reply…")
                                   : (hasUnverifiedAuto()
-                                         ? tr("Gửi lệnh hủy (X) & quay lại")
-                                         : tr("Quay lại chọn chế độ")));
+                                         ? tr("Cancel (X) and Back")
+                                         : tr("Back to Mode Selection")));
 }
 
 // ===========================================================================
-// Hành động của các màn hình
+// Screen actions
 // ===========================================================================
 
-void ManualWindow::confirmOperatorSafety()
+void RobotControlWindow::confirmOperatorSafety()
 {
     if (storageError_ || !hasUnverifiedAuto() || autoState_ == AutoState::CancelRequested) return;
-    // Ghi nhận xác nhận kiểm tra an toàn của người vận hành để mở khóa lái tay;
-    // KHÔNG đặt autoState_ về NotSaved vì giao thức không đọc lại được EEPROM.
+    // Record physical safety acknowledgement to unlock Manual control;
+    // never reset autoState_ to NotSaved because the protocol cannot read back EEPROM.
     operatorSafetyConfirmed_ = true;
     updateWarnings();
-    status_->setText(tr("Đã mở khóa lái tay theo xác nhận an toàn thực tế · EEPROM vẫn chưa được xác minh qua giao thức"));
+    status_->setText(tr("Manual control unlocked after physical safety confirmation · EEPROM remains unverified by protocol"));
 }
 
-void ManualWindow::startDriving()
+void RobotControlWindow::startDriving()
 {
     if (!connected_ || !verified_) { showPage(ConnectPage); return; }
     if (storageError_ || (hasUnverifiedAuto() && !operatorSafetyConfirmed_)) {
         updateWarnings();
         showPage(ModePage);
         status_->setText(storageError_
-                             ? tr("Lái tay đang bị khóa do lỗi đọc/ghi tệp trạng thái an toàn (QSettings)")
-                             : tr("Lái tay đang bị khóa vì trạng thái Auto (EEPROM) chưa được xác minh"));
+                             ? tr("Manual control is locked due to a safety state storage error (QSettings)")
+                             : tr("Manual control is locked because autonomous EEPROM state is unverified"));
         return;
     }
     blockedKeys_ = pressedKeys_;
@@ -987,7 +1012,7 @@ void ManualWindow::startDriving()
     updateDriveStatus();
 }
 
-void ManualWindow::openAuto()
+void RobotControlWindow::openAuto()
 {
     if (enable_->isChecked()) stop();
     saveCommandSent_ = false;
@@ -995,21 +1020,21 @@ void ManualWindow::openAuto()
     autoStep_ = 0;
     showPage(AutoPage);
     status_->setText(hasUnverifiedAuto()
-                         ? tr("Chế độ tự chạy · Lưu ý: yêu cầu Auto trước đó chưa được xác minh đã xóa")
-                         : tr("Chế độ tự chạy · Làm lần lượt các bước bên trái"));
+                         ? tr("Autonomous setup · Note: previous autonomous request has not been verified as cleared")
+                         : tr("Autonomous setup · Follow the checklist steps on the left"));
 }
 
-void ManualWindow::autoNext()
+void RobotControlWindow::autoNext()
 {
     if (autoState_ == AutoState::CancelRequested) return;
     if (autoStep_ == 1) {
         if (!connected_ || !verified_) {
-            status_->setText(tr("Mất kết nối · Hãy cắm lại USB và kết nối lại trước khi lưu"));
+            status_->setText(tr("Disconnected · Reconnect USB before saving autonomous mode"));
             return;
         }
         if (storageError_) {
             updateAutoSteps();
-            status_->setText(tr("Lỗi lưu trữ trạng thái an toàn · Không gửi lệnh Auto (B)"));
+            status_->setText(tr("Safety state storage error · Auto command (B) not sent"));
             return;
         }
         if (autoState_ == AutoState::Saved) {
@@ -1027,14 +1052,14 @@ void ManualWindow::autoNext()
         return;
     }
     if (autoStep_ == 2 && connected_) {
-        // Ngắt kết nối chủ động để rút USB chạy Auto bằng pin: không gửi lệnh X.
-        closeLink(tr("Đã ngắt kết nối an toàn · Hãy rút cáp USB khỏi robot rồi chuyển sang bước 4"), false);
+        // Intentional disconnect prior to USB removal for battery autonomous launch: do not send 'X'.
+        closeLink(tr("Safely disconnected · Unplug the USB cable and continue to step 4"), false);
     }
     autoStep_ = qMin(autoStep_ + 1, 5);
     updateAutoSteps();
 }
 
-void ManualWindow::backToMode()
+void RobotControlWindow::backToMode()
 {
     if (autoState_ == AutoState::CancelRequested) return;
 
@@ -1049,7 +1074,7 @@ void ManualWindow::backToMode()
             setAutoState(AutoState::Unverified);
             updateAutoSteps();
             showPage(ConnectPage);
-            status_->setText(tr("Không thể gửi lệnh hủy vì đã mất kết nối USB · EEPROM trên robot vẫn có thể còn lệnh tự chạy"));
+            status_->setText(tr("Cannot send cancel command because USB is disconnected · Robot EEPROM may still hold an autonomous request"));
             return;
         }
 
@@ -1060,7 +1085,7 @@ void ManualWindow::backToMode()
         }
         setAutoState(AutoState::CancelRequested);
         updateAutoSteps();
-        status_->setText(tr("Đã gửi lệnh hủy (X), đang chờ phản hồi IDLE từ robot…"));
+        status_->setText(tr("Cancel command (X) sent, waiting for IDLE response…"));
         if (!send('X')) return;
         autoTimer_.start(timings_.cancelTimeoutMs);
         if (offline_) QTimer::singleShot(0, this, [this] { firmwareReply("IDLE"); });
@@ -1074,16 +1099,16 @@ void ManualWindow::backToMode()
 }
 
 // ===========================================================================
-// Logic điều khiển & giao thức Serial
+// Control logic and Serial protocol handling
 // ===========================================================================
 
-void ManualWindow::changeMode()
+void RobotControlWindow::changeMode()
 {
     if (enable_->isChecked()) stop();
     updateControls();
 }
 
-void ManualWindow::changePermission(bool enabled)
+void RobotControlWindow::changePermission(bool enabled)
 {
     if (!enabled || !connected_ || !verified_ || !isActiveWindow()) {
         if (verified_) settle_.stop();
@@ -1093,7 +1118,7 @@ void ManualWindow::changePermission(bool enabled)
         if (connected_ && verified_ &&
             autoState_ != AutoState::Saved && autoState_ != AutoState::SavePending) {
             if (!send('X')) return;
-            status_->setText(tr("Đã gửi lệnh DỪNG (X)"));
+            status_->setText(tr("STOP command (X) sent"));
         }
         updateControls();
         return;
@@ -1111,13 +1136,13 @@ void ManualWindow::changePermission(bool enabled)
             }
             updateWarnings();
             updateControls();
-            status_->setText(tr("Lỗi lưu trạng thái an toàn (QSettings) · Không gửi lệnh Auto (B), lái tay đã bị khóa"));
+            status_->setText(tr("Failed to persist safety state (QSettings) · Auto command (B) not sent; Manual control locked"));
             return;
         }
         autoState_ = AutoState::SavePending;
         operatorSafetyConfirmed_ = false;
         updateWarnings();
-        status_->setText(tr("Đang gửi yêu cầu lưu Auto (B) vào EEPROM…"));
+        status_->setText(tr("Sending autonomous save request (B) to EEPROM…"));
         if (!send('B')) return;
         saveCommandSent_ = true;
         autoTimer_.start(timings_.saveTimeoutMs);
@@ -1136,11 +1161,11 @@ void ManualWindow::changePermission(bool enabled)
     blockedKeys_ = pressedKeys_;
     if (!send('M')) return;
     repeat_.start();
-    status_->setText(tr("Chế độ lái tay (Manual) · Giữ phím mũi tên để gửi lệnh, Space để dừng"));
+    status_->setText(tr("Manual mode active · Hold arrow keys to drive, press Spacebar for Emergency Stop"));
     updateControls();
 }
 
-void ManualWindow::repeatDirection()
+void RobotControlWindow::repeatDirection()
 {
     if (!isActiveWindow() || !enable_->isChecked()) {
         stop();
@@ -1149,7 +1174,7 @@ void ManualWindow::repeatDirection()
     if (direction_ != 'X') send(direction_);
 }
 
-void ManualWindow::waitFinished()
+void RobotControlWindow::waitFinished()
 {
     if (!connected_) return;
 
@@ -1160,7 +1185,7 @@ void ManualWindow::waitFinished()
         }
         linkState_ = LinkState::HandshakeWait;
         handshakeProbeSent_ = false;
-        status_->setText(tr("Đang xác minh phản hồi từ robot…"));
+        status_->setText(tr("Verifying firmware handshake…"));
         if (!send('?')) return;
         handshakeProbeSent_ = true;
         settle_.start(timings_.handshakeTimeoutMs);
@@ -1168,86 +1193,86 @@ void ManualWindow::waitFinished()
     }
 
     if (linkState_ == LinkState::HandshakeWait) {
-        closeLink(tr("Không nhận được phản hồi từ robot · Kiểm tra đúng cổng, cáp USB và sketch RobotTichHop.ino"), false);
+        closeLink(tr("No response from robot · Check the serial port, USB cable, and ObstacleAvoidanceRobot.ino firmware"), false);
     }
 }
 
-void ManualWindow::autoTimeout()
+void RobotControlWindow::autoTimeout()
 {
     if (!connected_) return;
 
     if (autoState_ == AutoState::SavePending) {
         saveCommandSent_ = false;
-        // Không quay về NotSaved vì lệnh B đã gửi và EEPROM có thể đã lưu yêu cầu Auto.
+        // Do not revert to NotSaved because 'B' was sent and EEPROM may hold the launch token.
         setAutoState(AutoState::Unverified);
         if (enable_->isChecked()) {
             QSignalBlocker blocker(enable_);
             enable_->setChecked(false);
         }
         updateAutoSteps();
-        status_->setText(tr("Hết thời gian chờ PIN_READY · Firmware có thể đã lưu Auto vào EEPROM. Giữ nguyên USB để thử lại hoặc gửi lệnh hủy (X)."));
+        status_->setText(tr("Timed out waiting for PIN_READY · Firmware may have saved Auto to EEPROM. Keep USB connected to retry or send Cancel (X)."));
         return;
     }
 
     if (autoState_ == AutoState::CancelRequested) {
         setAutoState(AutoState::Unverified);
         updateAutoSteps();
-        status_->setText(tr("Hết thời gian chờ phản hồi hủy (IDLE) · Trạng thái EEPROM chưa được xác minh. Hãy kiểm tra kết nối và thử lại."));
+        status_->setText(tr("Timed out waiting for IDLE reply · EEPROM state remains unverified. Check connection and retry."));
     }
 }
 
-void ManualWindow::readSerial()
+void RobotControlWindow::readSerial()
 {
     while (transport_->isOpen() && transport_->canReadLine()) {
         firmwareReply(transport_->readLine().trimmed());
     }
 }
 
-void ManualWindow::serialError(QSerialPort::SerialPortError error)
+void RobotControlWindow::serialError(QSerialPort::SerialPortError error)
 {
     if (connected_ && error != QSerialPort::NoError) {
         saveCommandSent_ = false;
         if (autoState_ == AutoState::SavePending || autoState_ == AutoState::CancelRequested) {
             setAutoState(AutoState::Unverified);
         }
-        // Mất kết nối vật lý (ví dụ rút USB): không gửi lệnh X.
-        closeLink(tr("Mất kết nối với robot · %1").arg(transport_->errorString()), false);
+        // Physical link drop (e.g. USB unplugged): do not write 'X'.
+        closeLink(tr("Connection lost · %1").arg(transport_->errorString()), false);
     }
 }
 
-void ManualWindow::refreshPorts()
+void RobotControlWindow::refreshPorts()
 {
     const QString selected = ports_->currentData().toString();
     ports_->blockSignals(true);
     ports_->clear();
     int preferred = -1;
-    if (offline_) ports_->addItem(tr("Mô phỏng (không cần robot)"), QStringLiteral("offline"));
+    if (offline_) ports_->addItem(tr("Simulation (no hardware required)"), QStringLiteral("offline"));
     else for (const auto& port : transport_->availablePorts()) {
         const QString d = port.description;
         if (preferred < 0 && (d.contains("Arduino", Qt::CaseInsensitive) || d.contains("CH340", Qt::CaseInsensitive)))
             preferred = ports_->count();
-        ports_->addItem(d.isEmpty() ? port.portName : d + " · " + tr("cổng ") + port.portName, port.portName);
+        ports_->addItem(d.isEmpty() ? port.portName : d + " · " + port.portName, port.portName);
     }
     if (ports_->findData(selected) >= 0) ports_->setCurrentIndex(ports_->findData(selected));
     else if (preferred >= 0) ports_->setCurrentIndex(preferred);
     ports_->blockSignals(false);
     connect_->setEnabled(ports_->count() > 0);
     updateFoundCard();
-    if (ports_->count() == 0) status_->setText(tr("Chưa tìm thấy cổng nối · Hãy cắm cáp USB"));
-    else if (!connected_) status_->setText(tr("Sẵn sàng kết nối"));
+    if (ports_->count() == 0) status_->setText(tr("No serial ports found · Plug in the USB cable"));
+    else if (!connected_) status_->setText(tr("Ready to connect"));
 }
 
-void ManualWindow::toggleConnection()
+void RobotControlWindow::toggleConnection()
 {
     if (connected_) {
         const bool preserveAutoEeprom = (autoState_ == AutoState::Saved ||
                                          autoState_ == AutoState::SavePending);
-        closeLink(tr("Đã ngắt kết nối"), !preserveAutoEeprom);
+        closeLink(tr("Disconnected"), !preserveAutoEeprom);
         return;
     }
     if (!offline_) {
         if (!transport_->open(ports_->currentData().toString(), QSerialPort::Baud115200)) {
-            status_->setText(tr("Không mở được cổng · %1 · Có thể Arduino IDE đang dùng cổng này").arg(transport_->errorString()));
+            status_->setText(tr("Failed to open port · %1 · Another tool (such as Arduino IDE) may be using it").arg(transport_->errorString()));
             return;
         }
     }
@@ -1260,13 +1285,13 @@ void ManualWindow::toggleConnection()
     ports_->setEnabled(false);
     refresh_->setEnabled(false);
     connect_->setEnabled(false);
-    connect_->setText(tr("Đang kết nối…"));
-    status_->setText(tr("Đang chờ robot khởi động…"));
+    connect_->setText(tr("Connecting…"));
+    status_->setText(tr("Waiting for Arduino to initialize…"));
     updatePill();
     settle_.start(offline_ ? 0 : timings_.bootWaitMs);
 }
 
-void ManualWindow::closeLink(const QString& message, bool sendStop)
+void RobotControlWindow::closeLink(const QString& message, bool sendStop)
 {
     settle_.stop();
     autoTimer_.stop();
@@ -1299,7 +1324,7 @@ void ManualWindow::closeLink(const QString& message, bool sendStop)
     ports_->setEnabled(true);
     refresh_->setEnabled(true);
     connect_->setEnabled(ports_->count() > 0);
-    connect_->setText(tr("Kết nối robot"));
+    connect_->setText(tr("Connect Robot"));
     if (!message.isNull()) status_->setText(message);
     updatePill();
     updateWarnings();
@@ -1313,7 +1338,7 @@ void ManualWindow::closeLink(const QString& message, bool sendStop)
     }
 }
 
-void ManualWindow::lockManual(const QString& statusMessage, bool sendStopX)
+void RobotControlWindow::lockManual(const QString& statusMessage, bool sendStopX)
 {
     repeat_.stop();
     direction_ = 'X';
@@ -1332,7 +1357,7 @@ void ManualWindow::lockManual(const QString& statusMessage, bool sendStopX)
     updateControls();
 }
 
-void ManualWindow::move(char direction)
+void RobotControlWindow::move(char direction)
 {
     if (!connected_ || !verified_ || !enable_->isChecked() || batteryMode() || !isActiveWindow()) return;
     if (direction_ != 'X') { release(); return; }
@@ -1341,7 +1366,7 @@ void ManualWindow::move(char direction)
     updateDriveStatus();
 }
 
-void ManualWindow::release()
+void RobotControlWindow::release()
 {
     direction_ = 'X';
     heldKey_ = 0;
@@ -1349,17 +1374,17 @@ void ManualWindow::release()
     updateDriveStatus();
 }
 
-void ManualWindow::stop()
+void RobotControlWindow::stop()
 {
     if (pages_->currentIndex() == AutoPage &&
         (autoState_ == AutoState::Saved || autoState_ == AutoState::SavePending)) {
         repeat_.stop();
         return;
     }
-    lockManual(tr("Đã dừng (STOP) · Bấm “Tiếp tục lái” để kích hoạt lại"), true);
+    lockManual(tr("Emergency STOP sent · Click \"Resume Driving\" to re-enable control"), true);
 }
 
-void ManualWindow::ready()
+void RobotControlWindow::ready()
 {
     settle_.stop();
     verified_ = true;
@@ -1368,17 +1393,17 @@ void ManualWindow::ready()
     operatorSafetyConfirmed_ = false;
 
     if (hasUnverifiedAuto()) {
-        // Thử gửi lệnh X khi kết nối lại, nhưng KHÔNG tự xóa cảnh báo hay mở khóa Manual.
+        // Attempt recovery cancel ('X') on reconnect, but never auto-clear the warning or unlock Manual.
         setAutoState(AutoState::CancelRequested);
         if (!send('X')) return;
         autoTimer_.start(timings_.cancelTimeoutMs);
         if (offline_) QTimer::singleShot(0, this, [this] { firmwareReply("IDLE"); });
-        connect_->setText(tr("Kết nối robot"));
-        status_->setText(tr("Đã kết nối lại và gửi lệnh hủy (X) · Chờ phản hồi IDLE (EEPROM chưa thể xác minh tự động)"));
+        connect_->setText(tr("Connect Robot"));
+        status_->setText(tr("Reconnected and sent Cancel (X) · Waiting for IDLE (EEPROM cannot be verified automatically)"));
     } else {
-        connect_->setText(tr("Kết nối robot"));
-        status_->setText(offline_ ? tr("Chế độ mô phỏng · Không dùng cổng Serial")
-                                  : tr("Đã kết nối · Hãy chọn chế độ điều khiển"));
+        connect_->setText(tr("Connect Robot"));
+        status_->setText(offline_ ? tr("Simulation mode · Serial port disabled")
+                                  : tr("Connected · Select an operating mode"));
     }
     updatePill();
     updateWarnings();
@@ -1386,11 +1411,11 @@ void ManualWindow::ready()
     showPage(ModePage);
 }
 
-void ManualWindow::firmwareReply(const QByteArray& reply)
+void RobotControlWindow::firmwareReply(const QByteArray& reply)
 {
     if (!connected_) return;
 
-    // Chỉ chấp nhận ROBOT_DUAL_V3 sau khi phiên kết nối hiện tại đã vào HandshakeWait và gửi '?' thành công.
+    // Accept ROBOT_DUAL_V3 only after entering HandshakeWait and sending '?' in this connection.
     if (!verified_) {
         if (linkState_ == LinkState::HandshakeWait && handshakeProbeSent_ && reply == "ROBOT_DUAL_V3") {
             ready();
@@ -1402,11 +1427,11 @@ void ManualWindow::firmwareReply(const QByteArray& reply)
         if (reply == "IDLE") {
             autoTimer_.stop();
             setAutoState(AutoState::CancelResponded);
-            status_->setText(tr("Đã nhận phản hồi IDLE sau lệnh hủy (X) · Lưu ý: giao thức không xác minh được EEPROM đã xóa"));
+            status_->setText(tr("Received IDLE after Cancel (X) · Note: protocol cannot verify that EEPROM was cleared"));
             updateAutoSteps();
             showPage(ModePage);
         }
-        // Bỏ qua PIN_READY cũ và ROBOT_DUAL_V3; không coi bất kỳ gói nào là bằng chứng EEPROM đã xóa.
+        // Ignore stale PIN_READY and ROBOT_DUAL_V3; never treat any packet as proof that EEPROM was cleared.
         return;
     }
 
@@ -1423,33 +1448,33 @@ void ManualWindow::firmwareReply(const QByteArray& reply)
                 enable_->setChecked(false);
             }
             updateAutoSteps();
-            status_->setText(offline_ ? tr("Mô phỏng · Đã ghi nhận yêu cầu tự chạy, hãy bấm ngắt kết nối ở bước 3")
-                                      : tr("Đã lưu vào EEPROM · Bấm bước 3 để ngắt kết nối trước khi rút cáp USB"));
+            status_->setText(offline_ ? tr("Simulation · Autonomous request recorded; click Step 3 to disconnect")
+                                      : tr("Saved to EEPROM · Click Step 3 to disconnect before unplugging USB"));
             return;
         }
-        // Phản hồi PIN_READY không mong muốn / trùng lặp / trễ / sai trạng thái:
-        // tuyệt đối không tiến bước checklist; duy trì cảnh báo chưa xác minh nếu ở CancelResponded.
+        // Unsolicited, duplicate, premature, or out-of-state PIN_READY:
+        // never advance the checklist; preserve uncertainty warning if in CancelResponded.
         if (autoState_ == AutoState::CancelResponded) {
             setAutoState(AutoState::Unverified);
-            status_->setText(tr("Nhận PIN_READY bất ngờ sau phản hồi IDLE · Không tiến bước checklist, trạng thái EEPROM chưa xác minh"));
+            status_->setText(tr("Unexpected PIN_READY received after IDLE · Checklist unchanged; EEPROM state unverified"));
         }
         return;
     }
 
     if (reply == "IDLE") {
         if (enable_->isChecked() && !batteryMode()) {
-            // Fail-safe: không tự gửi lại M khi nhận IDLE; khóa Manual và yêu cầu nhả phím + bật lại chủ động.
-            lockManual(tr("Đã khóa lái tay do nhận phản hồi IDLE · Nhả phím và bấm “Tiếp tục lái” để kích hoạt lại"), false);
+            // Fail-safe: never auto-resend 'M' after IDLE; lock Manual until key release and explicit resume.
+            lockManual(tr("Manual control locked after IDLE response · Release keys and click \"Resume Driving\" to re-enable"), false);
         }
     }
 }
 
-bool ManualWindow::batteryMode() const
+bool RobotControlWindow::batteryMode() const
 {
     return mode_->currentIndex() == 1;
 }
 
-void ManualWindow::updateControls()
+void RobotControlWindow::updateControls()
 {
     const bool manualReady = connected_ && verified_ && enable_->isChecked() && !batteryMode();
     for (const char* name : {"up", "down", "left", "right"}) {
@@ -1459,21 +1484,21 @@ void ManualWindow::updateControls()
     if (pages_->currentIndex() == AutoPage) updateAutoSteps();
 }
 
-bool ManualWindow::send(char direction)
+bool RobotControlWindow::send(char direction)
 {
     if (!offline_ && (!transport_->isOpen() || transport_->bytesToWrite() >= 4 || transport_->write(&direction, 1) != 1)) {
         if (autoState_ == AutoState::SavePending || autoState_ == AutoState::CancelRequested) {
             setAutoState(AutoState::Unverified);
         }
-        closeLink(tr("Lỗi gửi lệnh · Đã ngắt kết nối"), false);
+        closeLink(tr("Failed to send command · Disconnected"), false);
         return false;
     }
-    lastCmd_->setText(tr("Lệnh vừa gửi lúc %1").arg(QTime::currentTime().toString("HH:mm:ss")));
+    lastCmd_->setText(tr("Last sent at %1").arg(QTime::currentTime().toString("HH:mm:ss")));
     emit commandSent(QByteArray(1, direction));
     return true;
 }
 
-bool ManualWindow::eventFilter(QObject* watched, QEvent* event)
+bool RobotControlWindow::eventFilter(QObject* watched, QEvent* event)
 {
     if ((watched == this && (event->type() == QEvent::WindowDeactivate ||
                              event->type() == QEvent::Close)) ||
