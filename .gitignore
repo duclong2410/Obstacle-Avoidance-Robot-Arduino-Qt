@@ -1,0 +1,75 @@
+# === Build Directories & Compiled Artifacts ===
+build/
+build-*/
+cmake-build-*/
+CMakeFiles/
+*_autogen/
+Testing/
+CMakeCache.txt
+cmake_install.cmake
+qtcsettings.cmake
+build.ninja
+rules.ninja
+.ninja_deps
+.ninja_log
+compile_commands.json
+*.exe
+*.dll
+*.obj
+*.o
+*.a
+*.pdb
+*.hex
+*.elf
+*.eep
+
+# === Qt Creator Personal Config, Local State & CMake Cache ===
+.qtcreator/
+.qtc_clangd/
+.cmake/
+.qt/
+.cache/
+*.user
+*.user.*
+CMakeLists.txt.user*
+auto_state.ini
+
+# === Cache, Temporary & OS Metadata Files ===
+*.tmp
+*.temp
+*.bak
+*.orig
+*.autosave
+*.log
+~$*
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# === Archives, Local Verification Tests & Legacy Backups ===
+*.rar
+*.zip
+*.7z
+backup_ban_cu/
+local_tests/
+
+# === Presentation Decks (V4 obsolete; V5 contains student IDs / presenter notes) ===
+*.pptx
+Robot_ne_vat_can_Nhom_2_HUST_V4.pptx
+Robot-ne-vat-can-Nhom-2-HUST-V5.pptx
+
+# === Internal Working Documents ===
+docs/*.docx
+docs/UI_HIEN_TAI.md
+docs/UI_TAI_LIEU_THAM_KHAO.md
+docs/ui_hien_tai.png
+
+# === Secrets, Credentials & Environment Files ===
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*secret*
+*token*
+*credentials*
