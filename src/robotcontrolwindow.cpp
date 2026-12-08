@@ -380,7 +380,6 @@ void RobotControlWindow::loadPersistedAutoState()
 
     const PersistedFileState primary = readPersistedStateFile(stateFilePath_);
     bool hasError = (primary == PersistedFileState::Error);
-    bool hasClean = (primary == PersistedFileState::Clean);
     bool hasUnverified = (primary == PersistedFileState::Unverified);
 
     QStringList checkedPaths;
@@ -392,23 +391,24 @@ void RobotControlWindow::loadPersistedAutoState()
 
         const PersistedFileState state = readPersistedStateFile(clean);
         if (state == PersistedFileState::Error) hasError = true;
-        else if (state == PersistedFileState::Clean) hasClean = true;
         else if (state == PersistedFileState::Unverified) hasUnverified = true;
     }
 
-    // Fail closed on any unreadable, invalid, or conflicting state files.
-    if (hasError || (hasClean && hasUnverified)) {
+    // Fail closed only on genuine storage errors (unreadable, invalid, or internally contradictory files).
+    if (hasError) {
         storageError_ = true;
         autoState_ = AutoState::Unverified;
         operatorSafetyConfirmed_ = false;
         return;
     }
 
+    // Valid historical state differences across locations conservatively preserve any unverified warning
+    // without triggering a permanent storage-error lockout or deleting legacy files.
     if (hasUnverified) {
         autoState_ = AutoState::Unverified;
         operatorSafetyConfirmed_ = false;
         if (primary != PersistedFileState::Unverified) {
-            // Preserve legacy warning in the current path without deleting legacy files.
+            // Persist the unverified warning to the current path (fail closed if write fails).
             persistAutoState(true, AutoState::Unverified);
         }
     }

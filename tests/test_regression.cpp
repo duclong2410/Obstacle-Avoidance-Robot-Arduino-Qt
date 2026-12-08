@@ -819,7 +819,8 @@ private slots:
             QCOMPARE(w.autoState(), RobotControlWindow::AutoState::NotSaved);
         }
 
-        // Case D: Conflicting state files across locations fail closed without deleting either file
+        // Case D: Valid clean primary + unverified legacy conservatively preserves warning
+        // without causing a permanent storage-error lockout or deleting legacy files
         {
             QTemporaryDir dir;
             const QString newPath = dir.filePath(QStringLiteral("Roaming/ObstacleAvoidanceRobotQt/auto_state.ini"));
@@ -845,13 +846,32 @@ private slots:
             w.show();
             QVERIFY(QTest::qWaitForWindowActive(&w));
 
-            QVERIFY(w.hasStorageError());
+            QVERIFY(!w.hasStorageError());
             QCOMPARE(w.autoState(), RobotControlWindow::AutoState::Unverified);
+            QVERIFY(w.hasUnverifiedAuto());
             QVERIFY(QFileInfo::exists(newPath));
             QVERIFY(QFileInfo::exists(legacyRoaming));
+            QSettings updatedPrimary(newPath, QSettings::IniFormat);
+            QCOMPARE(updatedPrimary.value(QStringLiteral("auto_unverified")).toBool(), true);
+
+            // Reconnect sends 'X' and keeps Manual locked until explicit operator safety confirmation
+            QTest::mouseClick(findVisibleButton(w, QStringLiteral("Connect Robot")), Qt::LeftButton);
+            QTRY_COMPARE(w.linkState(), RobotControlWindow::LinkState::HandshakeWait);
+            tr->written.clear();
+            tr->injectLine("ROBOT_DUAL_V3");
+            QTRY_COMPARE(w.linkState(), RobotControlWindow::LinkState::Ready);
+            QCOMPARE(tr->written, QByteArray("X"));
+            tr->injectLine("IDLE");
+            auto* driveBtn = findVisibleButton(w, QStringLiteral("Start Driving"));
+            QVERIFY(driveBtn != nullptr && !driveBtn->isEnabled());
+            auto* confirmBtn = findVisibleButton(w, QStringLiteral("Confirm Physical Safety"));
+            QVERIFY(confirmBtn != nullptr);
+            QTest::mouseClick(confirmBtn, Qt::LeftButton);
+            QVERIFY(w.operatorSafetyConfirmed());
+            QVERIFY(driveBtn->isEnabled());
         }
 
-        // Case E: Conflicting keys inside a single state file fail closed
+        // Case E: Internally conflicting keys inside a single state file remain fail closed
         {
             QTemporaryDir dir;
             const QString stateFile = dir.filePath(QStringLiteral("conflict_single.ini"));
@@ -975,7 +995,8 @@ private slots:
             }
         }
 
-        // Subcase B3: Conflicting default primary (false) vs original legacy (true) fails closed
+        // Subcase B3: Valid clean primary (false) + unverified original legacy (true)
+        // conservatively preserves warning without triggering a storage error
         cleanTestFiles();
         QVERIFY(QDir().mkpath(QFileInfo(testPrimary).absolutePath()));
         QVERIFY(QDir().mkpath(QFileInfo(testOriginalLegacy).absolutePath()));
@@ -991,10 +1012,100 @@ private slots:
         }
         {
             RobotControlWindow w(false);
-            QVERIFY(w.hasStorageError());
+            QVERIFY(!w.hasStorageError());
             QCOMPARE(w.autoState(), RobotControlWindow::AutoState::Unverified);
+            QVERIFY(w.hasUnverifiedAuto());
             QVERIFY(QFileInfo::exists(testPrimary));
             QVERIFY(QFileInfo::exists(testOriginalLegacy));
+            QSettings migrated(testPrimary, QSettings::IniFormat);
+            QCOMPARE(migrated.value(QStringLiteral("auto_unverified")).toBool(), true);
+        }
+
+        // Subcase B4: Internally inconsistent original legacy file fails closed via default constructor
+        cleanTestFiles();
+        QVERIFY(QDir().mkpath(QFileInfo(testOriginalLegacy).absolutePath()));
+        {
+            QFile f(testOriginalLegacy);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("auto_unverified=false\nauto_state=5\n");
+        }
+        {
+            RobotControlWindow w(false);
+            QVERIFY(w.hasStorageError());
+            QCOMPARE(w.autoState(), RobotControlWindow::AutoState::Unverified);
+            QVERIFY(QFileInfo::exists(testOriginalLegacy));
+        }
+    }
+
+    // Lifecycle: clean legacy file -> save Auto -> restart preserves warning with usable safety recovery
+    void test17_cleanLegacyThenSaveAutoRestartPreservesRecoverableWarning()
+    {
+        QTemporaryDir dir;
+        const QString primaryPath = dir.filePath(QStringLiteral("Roaming/ObstacleAvoidanceRobotQt/auto_state.ini"));
+        const QString legacyPath = dir.filePath(QStringLiteral("Roaming/RobotTichHopQt/auto_state.ini"));
+        QVERIFY(QDir().mkpath(QFileInfo(legacyPath).absolutePath()));
+        {
+            QFile f(legacyPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("auto_unverified=false\n");
+        }
+
+        // Session 1: starts cleanly with valid clean legacy file, saves Auto ('B' + PIN_READY), closes
+        {
+            auto* tr1 = new FakeRobotTransport();
+            RobotControlWindow w1(false, tr1, fastTimings(), primaryPath, QStringList{legacyPath});
+            w1.resize(1000, 680);
+            w1.show();
+            QVERIFY(QTest::qWaitForWindowActive(&w1));
+            QVERIFY(!w1.hasStorageError());
+            QCOMPARE(w1.autoState(), RobotControlWindow::AutoState::NotSaved);
+            connectFakeRobot(w1, *tr1);
+
+            QTest::mouseClick(findVisibleButton(w1, QStringLiteral("Setup Autonomous")), Qt::LeftButton);
+            QTest::mouseClick(findVisibleButton(w1, QStringLiteral("Confirmed OFF")), Qt::LeftButton);
+            QTest::mouseClick(findVisibleButton(w1, QStringLiteral("Save Auto Mode")), Qt::LeftButton);
+            tr1->injectLine("PIN_READY");
+            QCOMPARE(w1.autoState(), RobotControlWindow::AutoState::Saved);
+            QVERIFY(QFileInfo::exists(primaryPath));
+            QVERIFY(QFileInfo::exists(legacyPath));
+        }
+
+        // Session 2: restart with primary=true and preserved legacy=false -> NO storage-error lockout,
+        // warning preserved, Manual stays locked until recovery 'X', IDLE, and explicit operator safety confirmation
+        {
+            auto* tr2 = new FakeRobotTransport();
+            RobotControlWindow w2(false, tr2, fastTimings(), primaryPath, QStringList{legacyPath});
+            w2.resize(1000, 680);
+            w2.show();
+            QVERIFY(QTest::qWaitForWindowActive(&w2));
+
+            QVERIFY(!w2.hasStorageError());
+            QCOMPARE(w2.autoState(), RobotControlWindow::AutoState::Unverified);
+            QVERIFY(w2.hasUnverifiedAuto());
+            QVERIFY(QFileInfo::exists(legacyPath));
+
+            auto* stack = w2.findChild<QStackedWidget*>();
+            QTest::mouseClick(findVisibleButton(w2, QStringLiteral("Connect Robot")), Qt::LeftButton);
+            QTRY_COMPARE(w2.linkState(), RobotControlWindow::LinkState::HandshakeWait);
+            tr2->written.clear();
+            tr2->injectLine("ROBOT_DUAL_V3");
+            QTRY_COMPARE(stack->currentIndex(), 1);
+            QCOMPARE(tr2->written, QByteArray("X"));
+            QCOMPARE(w2.autoState(), RobotControlWindow::AutoState::CancelRequested);
+
+            auto* driveBtn = findVisibleButton(w2, QStringLiteral("Start Driving"));
+            QVERIFY(driveBtn != nullptr && !driveBtn->isEnabled());
+
+            tr2->injectLine("IDLE");
+            QCOMPARE(w2.autoState(), RobotControlWindow::AutoState::CancelResponded);
+            QVERIFY(!driveBtn->isEnabled());
+
+            auto* confirmBtn = findVisibleButton(w2, QStringLiteral("Confirm Physical Safety"));
+            QVERIFY(confirmBtn != nullptr);
+            QTest::mouseClick(confirmBtn, Qt::LeftButton);
+            QVERIFY(w2.operatorSafetyConfirmed());
+            QVERIFY(driveBtn->isEnabled());
+            QVERIFY(w2.hasUnverifiedAuto());
         }
     }
 };
