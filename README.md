@@ -137,7 +137,7 @@ Because this single-byte protocol has no transaction IDs or EEPROM readback, `Ro
 ### 1. Clone the Repository
 
 ```powershell
-git clone https://github.com/tranduclong24102005-dot/Obstacle-Avoidance-Robot-Arduino-Qt.git
+git clone https://github.com/duclong2410/Obstacle-Avoidance-Robot-Arduino-Qt.git
 cd Obstacle-Avoidance-Robot-Arduino-Qt
 ```
 
